@@ -190,6 +190,8 @@ export function registerTasksTools({
             const outcome = await store.exclusive(async () => {
                 const now = await store.get(params.id);
                 if (!now || now.archived_at || JSON.stringify(now) !== JSON.stringify(task)) return false;
+                // The client may have given up while this call waited for the lock or the read.
+                if (extra.signal.aborted) return false;
                 await store.archive(params.id, "deleted via MCP delete_task");
                 return true;
             });
