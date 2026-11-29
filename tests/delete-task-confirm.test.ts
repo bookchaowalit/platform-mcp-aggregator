@@ -186,3 +186,35 @@ test("a call the client cancels while the person is asked archives nothing", asy
     assert.equal(archived(id), false);
     await Promise.all([client.close(), server.close()]);
 });
+
+test("a call cancelled while the task is re-read archives nothing", async () => {
+    const id = await newTask("Cancelled during re-read");
+    const server = new McpServer({ name: "confirm-abort-late", version: "1.0.0" });
+    const controller = new AbortController();
+    let reads = 0;
+    // The second read (after the yes) is where the client gives up.
+    overrideTaskStoreForTests(() => {
+        const inner = new SqliteTaskStore(db);
+        const get = inner.get.bind(inner);
+        inner.get = async (n: number) => {
+            reads += 1;
+            if (reads === 2) {
+                controller.abort();
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            return get(n);
+        };
+        return inner;
+    });
+    registerTasksTools({ server });
+    const client = new Client({ name: "abort-late", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    client.setRequestHandler(ElicitRequestSchema, async () => ({ action: "accept", content: { confirm: true } }));
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    await assert.rejects(client.callTool({ name: "delete_task", arguments: { id } }, undefined, { signal: controller.signal }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(archived(id), false);
+    overrideTaskStoreForTests(() => new SqliteTaskStore(db));
+    await Promise.all([client.close(), server.close()]);
+});
