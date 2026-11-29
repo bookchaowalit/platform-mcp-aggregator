@@ -10,12 +10,20 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 export type ConfirmMode = "ask" | "require" | "off";
 
+const SHOWN_LIMIT = 120;
+
 /**
- * Quote a stored value for a question. Control and format characters (newlines, bidi overrides)
- * become \\uXXXX, so the value cannot fake another line or reorder what the person reads.
+ * Quote a stored value for a question so it cannot fake another line, close its quotes early or
+ * reorder what the person reads: `"` and `\\` are backslash-escaped; controls, format (bidi),
+ * line/paragraph separators, non-space separators, private-use and unassigned code points become
+ * \\uXXXX. A value longer than SHOWN_LIMIT is cut with an ellipsis.
  */
 export function shown(text: string): string {
-    const safe = text.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);
+    const chars = [...text];
+    const cut = chars.length > SHOWN_LIMIT ? chars.slice(0, SHOWN_LIMIT).join("") + "…" : text;
+    const safe = cut.replace(/["\\]|[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu, (c) =>
+        c === '"' || c === "\\" ? `\\${c}` : `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`,
+    );
     return `"${safe}"`;
 }
 

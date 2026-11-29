@@ -136,3 +136,11 @@ test("a title cannot fake lines or reorder the question", async () => {
     assert.equal(shown("x‮gnp"), '"x\\u202egnp"');
     assert.equal(shown("งานบ้าน"), '"งานบ้าน"');
 });
+
+test("a title cannot close its quotes or hide in odd spaces", async () => {
+    const { shown } = await import("../src/confirm.js");
+    assert.equal(shown('Rent" archived? "x'), '"Rent\\" archived? \\"x"');
+    assert.equal(shown("a\\b"), '"a\\\\b"');
+    assert.equal(shown("a\u2028b\u00a0c d"), '"a\\u2028b\\u00a0c d"');
+    assert.equal(shown("x".repeat(130)), `"${"x".repeat(120)}…"`);
+});

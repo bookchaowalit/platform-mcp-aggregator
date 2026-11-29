@@ -177,7 +177,7 @@ export function registerTasksTools({
             // SPEC-003: ask the person first; the archive is recorded but hides the task everywhere.
             const decision = await confirm(
                 server,
-                `Archive task ${params.id} ${shown(String(task.title).slice(0, 120))}? It is hidden from every task list.`,
+                `Archive task ${params.id} ${shown(String(task.title))}? It is hidden from every task list.`,
             );
             if (!decision.ok) {
                 return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: decision.reason }) }] };
