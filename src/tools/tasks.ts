@@ -168,19 +168,27 @@ export function registerTasksTools({
         "delete_task",
         "Archive a local task (tasks are never hard-deleted; the archive reason is recorded). External employer records are managed outside Solo Empire.",
         { id: z.number().describe("Task ID") },
-        async (params) => {
+        async (params, extra) => {
             const store = await openStore();
             const task = await store.get(params.id);
             if (!task) {
                 return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: `Task ${params.id} not found` }) }] };
             }
+            const refuse = (error: string) => ({ isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error }) }] });
             // SPEC-003: ask the person first; the archive is recorded but hides the task everywhere.
             const decision = await confirm(
                 server,
                 `Archive task ${params.id} ${shown(String(task.title))}? It is hidden from every task list.`,
             );
-            if (!decision.ok) {
-                return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: decision.reason }) }] };
+            if (!decision.ok) return refuse(decision.reason);
+            // The client gave up on the call while the person was asked: act on nothing.
+            if (extra.signal.aborted) return refuse("cancelled: request aborted");
+            // The yes was for the task as shown. The archive API takes no version, so re-read it:
+            // a task edited, archived or gone meanwhile is not archived (a narrow window remains
+            // between this read and the archive call).
+            const now = await store.get(params.id);
+            if (!now || now.archived_at || now.updated_at !== task.updated_at) {
+                return refuse("cancelled: the task changed while you were asked; call delete_task again");
             }
             await store.archive(params.id, "deleted via MCP delete_task");
             return {
