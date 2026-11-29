@@ -144,3 +144,45 @@ test("a title cannot close its quotes or hide in odd spaces", async () => {
     assert.equal(shown("a\u2028b\u00a0c d"), '"a\\u2028b\\u00a0c d"');
     assert.equal(shown("x".repeat(130)), `"${"x".repeat(120)}…"`);
 });
+
+test("a task edited while the person is asked is not archived", async () => {
+    const id = await newTask("Edited meanwhile");
+    // The edit lands while the form is open, after the question was built.
+    const server = new McpServer({ name: "confirm-race", version: "1.0.0" });
+    registerTasksTools({ server });
+    const client = new Client({ name: "race-client", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+        // Same second: updated_at does not move, only the title does.
+        db.prepare("UPDATE tasks SET title = 'Renamed' WHERE id=?").run(id);
+        return { action: "accept", content: { confirm: true } };
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    const result = await client.callTool({ name: "delete_task", arguments: { id } });
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.equal(result.isError, true);
+    assert.match(JSON.parse(text).error, /^cancelled: the task changed/);
+    assert.equal(archived(id), false);
+    await Promise.all([client.close(), server.close()]);
+});
+
+test("a call the client cancels while the person is asked archives nothing", async () => {
+    const id = await newTask("Cancelled call");
+    const server = new McpServer({ name: "confirm-abort", version: "1.0.0" });
+    registerTasksTools({ server });
+    const client = new Client({ name: "abort-client", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    const controller = new AbortController();
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+        controller.abort(); // the agent gives up on the call; the form still answers yes
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { action: "accept", content: { confirm: true } };
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    await assert.rejects(client.callTool({ name: "delete_task", arguments: { id } }, undefined, { signal: controller.signal }));
+    await new Promise((resolve) => setTimeout(resolve, 50)); // let the server finish the handler
+    assert.equal(archived(id), false);
+    await Promise.all([client.close(), server.close()]);
+});
