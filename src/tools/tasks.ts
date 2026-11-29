@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ToolContext } from "../tool-context.js";
 import { sqliteNow, taskStatusSchema, updateTask } from "../task-state.js";
 import { compareValues, legacyTaskRow, openTaskStore, type TaskRecord, type TaskStore } from "../task-store.js";
+import { confirm, shown } from "../confirm.js";
 
 const AUTOMATION = "legacy-mcp";
 const CHANNEL = "mcp";
@@ -172,6 +173,14 @@ export function registerTasksTools({
             const task = await store.get(params.id);
             if (!task) {
                 return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: `Task ${params.id} not found` }) }] };
+            }
+            // SPEC-003: ask the person first; the archive is recorded but hides the task everywhere.
+            const decision = await confirm(
+                server,
+                `Archive task ${params.id} ${shown(String(task.title))}? It is hidden from every task list.`,
+            );
+            if (!decision.ok) {
+                return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: decision.reason }) }] };
             }
             await store.archive(params.id, "deleted via MCP delete_task");
             return {
