@@ -152,7 +152,8 @@ test("a task edited while the person is asked is not archived", async () => {
     registerTasksTools({ server });
     const client = new Client({ name: "race-client", version: "1.0.0" }, { capabilities: { elicitation: {} } });
     client.setRequestHandler(ElicitRequestSchema, async () => {
-        db.prepare("UPDATE tasks SET title = 'Renamed', updated_at = '2099-01-01 00:00:00' WHERE id=?").run(id);
+        // Same second: updated_at does not move, only the title does.
+        db.prepare("UPDATE tasks SET title = 'Renamed' WHERE id=?").run(id);
         return { action: "accept", content: { confirm: true } };
     });
     const [ct, st] = InMemoryTransport.createLinkedPair();

@@ -183,14 +183,17 @@ export function registerTasksTools({
             if (!decision.ok) return refuse(decision.reason);
             // The client gave up on the call while the person was asked: act on nothing.
             if (extra.signal.aborted) return refuse("cancelled: request aborted");
-            // The yes was for the task as shown. The archive API takes no version, so re-read it:
-            // a task edited, archived or gone meanwhile is not archived (a narrow window remains
-            // between this read and the archive call).
-            const now = await store.get(params.id);
-            if (!now || now.archived_at || now.updated_at !== task.updated_at) {
-                return refuse("cancelled: the task changed while you were asked; call delete_task again");
-            }
-            await store.archive(params.id, "deleted via MCP delete_task");
+            // The yes was for the task as shown. The archive API takes no version, so re-read the
+            // whole record under the store lock (update_task takes the same lock) and archive only
+            // if nothing changed: updated_at alone is second-granular. A writer outside this
+            // process can still land between the read and the archive call.
+            const outcome = await store.exclusive(async () => {
+                const now = await store.get(params.id);
+                if (!now || now.archived_at || JSON.stringify(now) !== JSON.stringify(task)) return false;
+                await store.archive(params.id, "deleted via MCP delete_task");
+                return true;
+            });
+            if (!outcome) return refuse("cancelled: the task changed while you were asked; call delete_task again");
             return {
                 content: [{ type: "text", text: JSON.stringify({ success: true, deleted: task.title, archived: true, message: "Task archived (not hard-deleted); it is hidden from task lists.", warning: task.external_id ? "External record is managed outside Solo Empire" : undefined }, null, 2) }],
             };
