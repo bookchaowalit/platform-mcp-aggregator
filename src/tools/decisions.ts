@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { resolve } from "path";
 import type { ToolContext } from "../tool-context.js";
+import { askPerson, shown } from "../confirm.js";
+
+/** Recorded as the approver when a person ticked the MCP confirmation form. */
+export const FORM_APPROVER = "human (confirmed in MCP form)";
 
 export function registerDecisionsTools({
     server,
@@ -37,6 +41,50 @@ export function registerDecisionsTools({
         if (reason) args.push("--reason", reason);
         if (outcome) args.push("--outcome", outcome);
         const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+
+    const refuse = (error: string) => ({
+        isError: true,
+        content: [{ type: "text" as const, text: JSON.stringify({ success: false, error }) }],
+    });
+
+    /**
+     * Approving queues the decision's declared action, so it must be a person's yes, not the
+     * agent's: ask in a form (never skipped, whatever EMPIRE_MCP_CONFIRM says), and approve only the
+     * decision exactly as it was shown. The approver is recorded from the form, never from the agent.
+     */
+    async function approveDecisionTool(
+        decision_id: number,
+        confirmed: boolean,
+        reason: string | undefined,
+        signal: AbortSignal,
+    ) {
+        if (!confirmed) return refuse("Explicit confirm=true is required; no decision state was changed.");
+        const cli = resolve(SCRIPTS_DIR, "cli", "decision-cli.py");
+        const read = async () => (await runPyScript(cli, ["show", String(decision_id), "--include-private"]))?.decision;
+        const before = await read();
+        if (!before || typeof before !== "object") return refuse(`decision ${decision_id} not found`);
+        const answer = await askPerson(
+            server,
+            `Approve decision ${decision_id} ${shown(String(before.title ?? ""))} (domain ${shown(String(before.domain ?? ""))})? ` +
+                `Its declared action ${shown(String(before.action_type ?? "none"))} is queued for a person or workflow to run.`,
+        );
+        if (!answer.ok) {
+            return refuse(
+                `${answer.reason}. Approval needs the owner's yes in a confirmation form; ` +
+                    "without one, approve it with decision-cli.py yourself. No decision state was changed.",
+            );
+        }
+        if (signal.aborted) return refuse("cancelled: request aborted");
+        // The yes was for the decision as shown: re-read it and refuse if anything changed.
+        const now = await read();
+        if (JSON.stringify(now) !== JSON.stringify(before)) {
+            return refuse("cancelled: the decision changed after it was shown; ask again. No decision state was changed.");
+        }
+        const args = ["approve", String(decision_id), "--confirm", "--actor", FORM_APPROVER];
+        if (reason) args.push("--reason", reason);
+        const result = await runPyScript(cli, args);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
 
@@ -94,14 +142,15 @@ export function registerDecisionsTools({
 
     server.tool(
         "approve_decision",
-        "Record human approval for a proposed decision. This queues the declared action but never executes it.",
+        "Ask the owner, in a confirmation form, to approve a proposed decision. Only their yes is recorded " +
+            "(as the approver); it queues the declared action but never executes it. A client without " +
+            "confirmation forms is refused.",
         {
             decision_id: z.number().int().positive(),
-            confirm: z.boolean().describe("Must be true to record approval"),
-            actor: z.string().max(120).optional(),
+            confirm: z.boolean().describe("Must be true to ask for approval"),
             reason: z.string().max(500).optional(),
         },
-        async ({ decision_id, confirm, actor, reason }) => mutateDecisionTool("approve", decision_id, confirm, actor, reason),
+        async ({ decision_id, confirm, reason }, extra) => approveDecisionTool(decision_id, confirm, reason, extra.signal),
     );
 
     server.tool(
