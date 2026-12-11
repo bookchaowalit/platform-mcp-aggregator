@@ -51,6 +51,16 @@ export async function confirm(server: McpServer, message: string): Promise<Decis
     if (!canAsk(server)) {
         return mode === "require" ? { ok: false, reason: "cancelled: confirmation unavailable" } : { ok: true };
     }
+    return askPerson(server, message);
+}
+
+/**
+ * Ask the person, whatever EMPIRE_MCP_CONFIRM says: for a step that records a human's yes (such as
+ * approving a decision), an agent's own `confirm=true` is not enough. A client that cannot show a
+ * form gets a refusal, never a silent yes.
+ */
+export async function askPerson(server: McpServer, message: string): Promise<Decision> {
+    if (!canAsk(server)) return { ok: false, reason: "cancelled: confirmation unavailable" };
     try {
         const reply = await server.server.elicitInput({
             message,
