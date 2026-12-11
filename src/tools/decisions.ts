@@ -16,6 +16,9 @@ export function registerDecisionsTools({
     execFile,
     fs,
 }: ToolContext): void {
+    // Fixed segments under the operator-configured scripts directory: no tool input reaches this path.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+    const DECISION_CLI = resolve(SCRIPTS_DIR, "cli", "decision-cli.py");
 
     async function mutateDecisionTool(
         action: "approve" | "reject" | "defer" | "complete",
@@ -40,7 +43,7 @@ export function registerDecisionsTools({
         if (actor) args.push("--actor", actor);
         if (reason) args.push("--reason", reason);
         if (outcome) args.push("--outcome", outcome);
-        const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+        const result = await runPyScript(DECISION_CLI, args);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
 
@@ -61,8 +64,7 @@ export function registerDecisionsTools({
         signal: AbortSignal,
     ) {
         if (!confirmed) return refuse("Explicit confirm=true is required; no decision state was changed.");
-        const cli = resolve(SCRIPTS_DIR, "cli", "decision-cli.py");
-        const read = async () => (await runPyScript(cli, ["show", String(decision_id), "--include-private"]))?.decision;
+        const read = async () => (await runPyScript(DECISION_CLI, ["show", String(decision_id), "--include-private"]))?.decision;
         const before = await read();
         if (!before || typeof before !== "object") return refuse(`decision ${decision_id} not found`);
         const answer = await askPerson(
@@ -84,7 +86,7 @@ export function registerDecisionsTools({
         }
         const args = ["approve", String(decision_id), "--confirm", "--actor", FORM_APPROVER];
         if (reason) args.push("--reason", reason);
-        const result = await runPyScript(cli, args);
+        const result = await runPyScript(DECISION_CLI, args);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
 
@@ -105,7 +107,7 @@ export function registerDecisionsTools({
             if (approval_status) args.push("--approval-status", approval_status);
             if (privacy_class) args.push("--privacy-class", privacy_class);
             if (include_private) args.push("--include-private");
-            const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+            const result = await runPyScript(DECISION_CLI, args);
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         },
     );
@@ -120,7 +122,7 @@ export function registerDecisionsTools({
         async ({ decision_id, include_private }) => {
             const args = ["show", String(decision_id)];
             if (include_private) args.push("--include-private");
-            const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+            const result = await runPyScript(DECISION_CLI, args);
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         },
     );
@@ -135,7 +137,7 @@ export function registerDecisionsTools({
         async ({ decision_id, include_private }) => {
             const args = ["events", String(decision_id)];
             if (include_private) args.push("--include-private");
-            const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+            const result = await runPyScript(DECISION_CLI, args);
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         },
     );
@@ -202,7 +204,7 @@ export function registerDecisionsTools({
             const args = ["reviews", "--limit", String(limit)];
             if (status) args.push("--status", status);
             if (include_private) args.push("--include-private");
-            const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+            const result = await runPyScript(DECISION_CLI, args);
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         },
     );
@@ -247,7 +249,7 @@ export function registerDecisionsTools({
             const args = ["review", String(review_id), "--confirm", "--outcome", outcome];
             if (notes) args.push("--notes", notes);
             if (actor) args.push("--actor", actor);
-            const result = await runPyScript(resolve(SCRIPTS_DIR, "cli", "decision-cli.py"), args);
+            const result = await runPyScript(DECISION_CLI, args);
             return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
         },
     );
