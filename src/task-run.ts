@@ -88,8 +88,9 @@ function unknownState(input: { task: number; host: string; dry_run: boolean; req
         ...unavailable(input, `${why}; it is not known whether a run was started`),
         next_action: input.request_id
             ? `do not start it again: ask with the same request_id (${input.request_id}), which returns the first run and starts nothing new`
-            : "do not send the same request again blindly: check with dry_run true whether the task is already running "
-                + "before starting it, and send a request_id so a lost answer can be asked about",
+            : "do not send this request again, not even as a dry run: look at the task's own state first (its status, "
+                + `its branch agents/task-t${input.task} and pull request, the hub's agent-tasks log), and send a `
+                + "request_id with the next request so a lost answer can be asked about",
     };
 }
 

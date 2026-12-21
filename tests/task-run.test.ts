@@ -118,6 +118,9 @@ test("an unready hub interface is unavailable, with no other way tried", async (
     assert.equal(calls.length, 7);  // one call each: never a second command after a failure
     const ignored = await runTaskNow({ task: 677, dry_run: true }, deps(line("started")));
     assert.equal(ignored.outcome, "unavailable");  // a dry run answered as a real start is not reported as fine
+    // the runner may ignore dry_run, so another dry run is never the advice: the task's own state is
+    assert.match(ignored.next_action, /not even as a dry run/);
+    assert.doesNotMatch(ignored.next_action, /dry_run true/);
 });
 
 test("only known fields of the answer are passed on", () => {
