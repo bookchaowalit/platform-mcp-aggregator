@@ -108,7 +108,13 @@ test("an unready hub interface is unavailable, with no other way tried", async (
         JSON.stringify({ ...FIXTURES.started, outcome: "ran loops.run_now instead" }), "[1]"]) {
         const result = await runTaskNow({ task: 677 }, deps(answer, calls));
         assert.equal(result.outcome, "unavailable", String(answer));
+        // the runner was called, so a worker may be running: never "nothing was started", never a blind retry
+        assert.match(result.blocker, /not known whether a run was started/, String(answer));
+        assert.doesNotMatch(result.next_action, /nothing was started/, String(answer));
     }
+    assert.match(unset.next_action, /nothing was started/);  // never called: this one is certain
+    const lost = await runTaskNow({ task: 677, request_id: "r9" }, deps(new Error("timeout")));
+    assert.match(lost.next_action, /same request_id \(r9\)/);
     assert.equal(calls.length, 7);  // one call each: never a second command after a failure
     const ignored = await runTaskNow({ task: 677, dry_run: true }, deps(line("started")));
     assert.equal(ignored.outcome, "unavailable");  // a dry run answered as a real start is not reported as fine
@@ -146,6 +152,22 @@ test("run_task_now is registered beside the other tools with a structured answer
     assert.equal((reply.structuredContent as { outcome: string }).outcome, "eligible");
     const bad = await client.callTool({ name: "run_task_now", arguments: { task: 677, host: "fedora" } });
     assert.equal(bad.isError, true);
+    assert.equal(tools[0].annotations?.idempotentHint, false);  // without a request_id each call is a new request
+});
+
+test("an unknown field is refused, not dropped: a misspelt dry run never starts a task", async () => {
+    const calls: string[][] = [];
+    const client = await connect(deps(line("started"), calls), () => true);
+    for (const args of [{ task: 677, dryRun: true }, { task: 677, "dry-run": true }, { task: 677, command: "id" }]) {
+        let failed = false;
+        try {
+            failed = (await client.callTool({ name: "run_task_now", arguments: args })).isError === true;
+        } catch {
+            failed = true;
+        }
+        assert.equal(failed, true, JSON.stringify(args));
+    }
+    assert.deepEqual(calls, []);
 });
 
 test("the owner is asked before a real start, and a no starts nothing", async () => {

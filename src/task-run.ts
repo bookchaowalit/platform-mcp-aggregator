@@ -26,7 +26,9 @@ export const runTaskNowSchema = {
     request_id: z.string().regex(REQUEST_ID).optional()
         .describe("Your own id for this request; the same id again returns the first run and starts nothing"),
 };
-const inputSchema = z.object(runTaskNowSchema).strict();
+/** Strict: an unknown field (dryRun for dry_run) is refused, never dropped, so a misspelt dry run cannot start a task. */
+export const runTaskNowInputSchema = z.object(runTaskNowSchema).strict();
+const inputSchema = runTaskNowInputSchema;
 export type RunTaskNowInput = z.input<typeof inputSchema>;
 
 /** What the hub runner may answer; anything else is not passed on. */
@@ -74,6 +76,20 @@ function unavailable(input: { task: number; host: string; dry_run: boolean; requ
         task: input.task, outcome: "unavailable", blocker: why, requested_host: input.host, host: null,
         request_id: input.request_id ?? "", run: {}, dry_run: input.dry_run,
         next_action: "nothing was started; set SOLO_AGENT_TASK_RUNNER to the hub's agent_task_now.py (main copy) and ask again",
+    };
+}
+
+/**
+ * The runner was called and its answer was lost (a timeout, a crash, an unreadable reply). It may already have
+ * launched its detached worker, so this never says that nothing was started and never suggests a blind retry.
+ */
+function unknownState(input: { task: number; host: string; dry_run: boolean; request_id?: string }, why: string): RunTaskNowResult {
+    return {
+        ...unavailable(input, `${why}; it is not known whether a run was started`),
+        next_action: input.request_id
+            ? `do not start it again: ask with the same request_id (${input.request_id}), which returns the first run and starts nothing new`
+            : "do not send the same request again blindly: check with dry_run true whether the task is already running "
+                + "before starting it, and send a request_id so a lost answer can be asked about",
     };
 }
 
@@ -134,11 +150,11 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
     try {
         stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, RUN_TIMEOUT_MS);
     } catch {
-        return unavailable(input, "the hub's targeted task runner did not answer");
+        return unknownState(input, "the hub's targeted task runner did not answer");
     }
     const answer = readAnswer(stdout, input.task);
-    if (!answer) return unavailable(input, "the hub's targeted task runner gave no answer about this task");
+    if (!answer) return unknownState(input, "the hub's targeted task runner gave no answer about this task");
     // A dry run that came back as started would mean the runner ignored the flag: never report it as fine.
-    if (input.dry_run && !answer.dry_run) return unavailable(input, "the runner did not confirm the dry run");
+    if (input.dry_run && !answer.dry_run) return unknownState(input, "the runner did not confirm the dry run");
     return answer;
 }

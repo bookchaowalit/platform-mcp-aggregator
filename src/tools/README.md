@@ -33,3 +33,6 @@ to the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER`; the runner keeps
 its structured answer (outcome, blocker, host, request and run reference, next action) is passed on. A real start asks
 the person first (`EMPIRE_MCP_CONFIRM`); a dry run does not. When the runner is not set, missing or silent the answer
 is `unavailable`: no scheduled loop is started in its place, because a loop takes the next task, not this one.
+Unknown fields are refused (the strict schema is what is registered), so `dryRun` for `dry_run` never starts a task.
+When the runner was called and its answer was lost, the blocker says it is not known whether a run was started and
+the next action is to ask with the same `request_id`, not to send the request again; the tool is not marked idempotent.
