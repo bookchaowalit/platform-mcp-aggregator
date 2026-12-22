@@ -121,7 +121,9 @@ export function readAnswer(stdout: string, task: number): RunTaskNowResult | und
     const a = got as Record<string, unknown>;
     if (a.task !== task || !(OUTCOMES as readonly string[]).includes(a.outcome as string)) return undefined;
     const run = typeof a.run === "object" && a.run !== null && !Array.isArray(a.run) ? (a.run as Record<string, unknown>) : {};
-    const waiting = Array.isArray(a.waiting_on) ? a.waiting_on.filter((n): n is number => Number.isInteger(n)) : [];
+    // All of the list or none of it: a list with a value that is not a task number is not passed on in part
+    // (the blocker text still says what is waited for).
+    const waiting = Array.isArray(a.waiting_on) && a.waiting_on.every((n) => Number.isInteger(n)) ? (a.waiting_on as number[]) : [];
     return {
         task,
         outcome: a.outcome as Outcome,
