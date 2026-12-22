@@ -34,6 +34,7 @@ Tests that need the `ops-toolkit` owner CLI skip clearly when it is absent.
 | Architecture document tooling (`scripts/delivery_context.py`, SPEC-001). Order: a non-empty `SOLO_ARCHITECTURE_TOOLS` always wins; else the tree's own `scripts/` (legacy); else this default | `SOLO_ARCHITECTURE_TOOLS` | `$SOLO_OPS_ROOT/architecture` (`../platform-ops-cli/architecture`) |
 | Email account registry (`email-accounts.yaml`, personal records) | `SOLO_EMAIL_REGISTRY` (file), else `SOLO_REGISTRY_DIR/registries/` | none: the hub launcher passes its `repository-catalog` folder |
 | Start one agent task now (`run_task_now`): the hub runner `infra/scripts/agent/agent_task_now.py` | `SOLO_AGENT_TASK_RUNNER` (absolute path to the main copy) | none: without it the tool answers `unavailable` and starts nothing |
+| Agent task flow status (`get_task_flow`): the hub's observations of the agent loop, a `.json` snapshot or a reader run with `--json` (`docs/TASK-FLOW-READ-MODEL.md`) | `SOLO_AGENT_TASK_FLOW` (absolute path) | none: without it only the task status is known and the other stages answer `unknown` |
 | API endpoints/tokens | `EMPIRE_*_API`, `EMPIRE_AUTOMATION_TOKEN_*`, `EMPIRE_CLIENT_CONFIG` | see `docs/MCP-REFERENCE.md` |
 
 A tool whose script is missing fails with a clear message instead of guessing a path.

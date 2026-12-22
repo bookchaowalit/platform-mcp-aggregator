@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+    clean, getTaskFlow, OBSERVATIONS_SCHEMA, SOURCES, STAGES, TASK_FLOW_SCHEMA, type FlowDeps, type FlowTask, type Stage,
+} from "../src/task-flow.js";
+import { registerTaskFlowTools } from "../src/tools/task-flow.js";
+
+const SNAPSHOT = "/hub/state/task-flow.json";
+const NOW = "2026-12-22T10:00:00.000Z";
+const SEEN = "2026-12-22T09:55:00.000Z";
+const PR = "https://github.com/example/site/pull/9";
+const read = Object.fromEntries(SOURCES.filter((s) => s !== "tasks").map((s) => [s, { available: true, observed_at: SEEN }]));
+const task = (id: number, status = "todo", tags = ["agent:claude"]): FlowTask => ({ id, title: `task ${id}`, status, tags, updated_at: null });
+const met = { prerequisites: { waiting_on: [] } };
+const opened = { ...met, loop_run: { run_id: "run-7", outcome: "opened", at: SEEN }, session: { session_id: "s-1", state: "ended" }, pr: { url: PR, state: "open" } };
+
+/** One fixture per case: what the hub's observations hold for the task. */
+const FIXTURES: Record<number, Record<string, unknown>> = {
+    701: { prerequisites: { waiting_on: [670, 664], since: "2026-12-20T08:00:00Z" } },
+    702: { ...met, loop_run: { run_id: "run-2", outcome: "quota_exhausted", reason: "4 tasks today (the limit is 4)", at: SEEN, next_retry: "2026-12-23T00:00:00Z" } },
+    703: { ...met, loop_run: { outcome: "host_unavailable", reason: "the Mac did not answer", since: "2026-12-22T07:00:00Z" } },
+    704: { ...met, loop_run: { run_id: "run-4", outcome: "started", log: "agent-tasks.log" }, session: { session_id: "s-4", state: "stalled", last_activity: "2026-12-22T06:00:00Z" } },
+    705: { ...opened, ci: { state: "pending", since: "2026-12-22T09:30:00Z", url: `${PR}/checks` } },
+    706: { ...opened, ci: { state: "passed" }, review: { state: "hold", reason: "label hold", since: "2026-12-21T09:00:00Z" } },
+    707: { ...opened, ci: { state: "failed", failing: ["test", "lint"] }, review: { state: "pending" }, fix: { state: "waiting", attempts: 1, max: 2, next_retry: "2026-12-22T11:00:00Z" } },
+    708: { ...opened, ci: { state: "passed" }, review: { state: "passed" }, decision: { id: 41, state: "waiting", title: "Deploy the price change", since: "2026-12-21T12:00:00Z" } },
+    709: { ...met, loop_run: { run_id: "run-9", outcome: "opened" }, session: { session_id: "s-9", state: "ended" }, pr: { url: PR, state: "merged", merged_at: "2026-12-21T10:00:00Z" }, ci: { state: "passed" }, review: { state: "passed" } },
+    710: { ...met, loop_run: { run_id: "run-10", outcome: "skipped", reason: "the repository has 3 agent pull requests open" } },
+    711: { ...met },
+};
+const TASKS = [...Object.keys(FIXTURES).map((n) => task(Number(n), n === "709" ? "done" : "todo")), task(670, "in_progress", []), task(12, "todo", [])];
+const doc = (tasks: Array<Record<string, unknown>>, sources: Record<string, unknown> = read) => ({ schema: OBSERVATIONS_SCHEMA, observed_at: SEEN, sources, tasks });
+const ALL = doc(Object.entries(FIXTURES).map(([n, o]) => ({ task: Number(n), ...o })));
+
+function deps(observations: unknown = ALL, more: FlowDeps = {}): FlowDeps {
+    return {
+        env: { SOLO_AGENT_TASK_FLOW: SNAPSHOT }, exists: () => true, readFile: () => JSON.stringify(observations),
+        listTasks: async () => TASKS, now: () => new Date(NOW), ...more,
+    };
+}
+async function one(number: number, d: FlowDeps = deps()) {
+    const flow = (await getTaskFlow({ task: number }, d)).tasks[0];
+    const stage = (name: string) => flow.stages!.find((s) => s.stage === name) as Stage;
+    return { flow, stage };
+}
+
+test("dependencies: the task waits on its prerequisites, named with their own status", async () => {
+    const { flow, stage } = await one(701);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker_source], ["waiting", "prerequisites", "prerequisites"]);
+    assert.equal(flow.blocker, "waiting on #670 (in_progress), #664 (status unknown)");
+    assert.equal(flow.actor, "tasks #670, #664");
+    assert.equal(flow.waiting_since, "2026-12-20T08:00:00.000Z");
+    assert.equal(stage("start").state, "not_started");
+    assert.deepEqual(flow.milestones, { completed: 0, total: 8, unknown: 0 });
+});
+
+test("quota: waits with the loop's reason and the next known retry", async () => {
+    const { flow } = await one(702);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker, flow.next_retry, flow.run_id],
+        ["waiting", "start", "4 tasks today (the limit is 4)", "2026-12-23T00:00:00.000Z", "run-2"]);
+    assert.match(flow.actor, /quota/);
+});
+
+test("host offline: waits for the host, since when", async () => {
+    const { flow } = await one(703);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker, flow.waiting_since], ["waiting", "start", "the Mac did not answer", "2026-12-22T07:00:00.000Z"]);
+    assert.match(flow.actor, /host/);
+});
+
+test("stalled session: waiting since its last activity, with the loop log as evidence", async () => {
+    const { flow, stage } = await one(704);
+    assert.deepEqual([flow.state, flow.stage, flow.session_id, flow.waiting_since], ["waiting", "session", "s-4", "2026-12-22T06:00:00.000Z"]);
+    assert.match(flow.blocker, /stalled: no activity since 2026-12-22T06:00:00.000Z/);
+    assert.deepEqual(stage("start").evidence, [{ label: "loop log", ref: "agent-tasks.log" }]);
+    assert.equal(stage("pull_request").state, "not_started");
+});
+
+test("CI wait: the pull request is open and CI must finish", async () => {
+    const { flow, stage } = await one(705);
+    assert.deepEqual([flow.state, flow.stage, flow.actor, flow.pr, flow.waiting_since], ["waiting", "ci", "CI", PR, "2026-12-22T09:30:00.000Z"]);
+    assert.deepEqual(stage("ci").evidence, [{ label: "checks", ref: `${PR}/checks` }]);
+    assert.deepEqual(flow.milestones, { completed: 4, total: 8, unknown: 0 });
+});
+
+test("review hold: the owner must act", async () => {
+    const { flow } = await one(706);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker, flow.actor, flow.blocker_source], ["waiting", "review", "label hold", "the owner", "reviews"]);
+});
+
+test("fix retry: the fix stage applies, counts as a milestone and gives the next retry", async () => {
+    const { flow, stage } = await one(707);
+    assert.deepEqual([flow.state, flow.stage, flow.next_retry], ["waiting", "fix", "2026-12-22T11:00:00.000Z"]);
+    assert.match(flow.blocker, /attempt 1 of 2/);
+    assert.deepEqual([stage("ci").state, stage("ci").blocker], ["failed", "failing checks: test, lint"]);
+    assert.equal(flow.milestones.total, 9);
+    // Once the fix job finished, the failure it repaired no longer decides the state: the pending review does.
+    const repaired = await one(707, deps(doc([{ task: 707, ...FIXTURES[707], fix: { state: "done" } }])));
+    assert.deepEqual([repaired.flow.state, repaired.flow.stage], ["waiting", "review"]);
+});
+
+test("owner decision: waits for the owner on the named decision", async () => {
+    const { flow } = await one(708);
+    assert.deepEqual([flow.state, flow.stage, flow.actor], ["waiting", "owner_decision", "the owner"]);
+    assert.equal(flow.blocker, "waiting for owner decision 41: Deploy the price change");
+    assert.equal(flow.milestones.total, 9);
+});
+
+test("completion: only the task's own status done completes the flow", async () => {
+    const { flow } = await one(709);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker, flow.milestones], ["complete", null, "", { completed: 8, total: 8, unknown: 0 }]);
+    const merged = await one(709, deps(ALL, { listTasks: async () => [task(709, "todo")] }));
+    assert.deepEqual([merged.flow.state, merged.flow.stage], ["waiting", "done"]);
+    assert.match(merged.flow.blocker, /merged and the task is not marked done/);
+});
+
+test("a loop that exited cleanly without doing the task is skipped work, not a finished task", async () => {
+    const { flow } = await one(710);
+    assert.deepEqual([flow.state, flow.stage, flow.blocker], ["skipped", "start", "the repository has 3 agent pull requests open"]);
+    assert.equal(flow.milestones.completed, 1);
+    const ready = await one(711);
+    assert.deepEqual([ready.flow.state, ready.flow.stage], ["ready", "start"]);
+});
+
+test("unavailable data is shown as unknown with the reason, never as progress", async () => {
+    const none = await getTaskFlow({ task: 705 }, { env: {}, listTasks: async () => TASKS, now: () => new Date(NOW) });
+    assert.equal(none.sources.sessions.available, false);
+    assert.match(none.sources.sessions.reason, /SOLO_AGENT_TASK_FLOW/);
+    assert.deepEqual([none.tasks[0].state, none.tasks[0].stage, none.tasks[0].milestones], ["unknown", "prerequisites", { completed: 0, total: 8, unknown: 7 }]);
+    assert.match(none.tasks[0].blocker, /^no data: /);
+    // Partial: only pull requests and CI were read; the other stages stay unknown beside the measured ones.
+    const sources = { pull_requests: read.pull_requests, ci: read.ci, sessions: { available: false, reason: "the session log is not readable" } };
+    const partial = await one(705, deps(doc([{ task: 705, ...FIXTURES[705] }], sources)));
+    assert.deepEqual([partial.flow.state, partial.flow.stage], ["waiting", "ci"]);
+    assert.equal(partial.stage("review").blocker, "no data: the task flow observations do not include this source");
+    assert.equal(partial.stage("session").blocker, "no data: the session log is not readable");
+    const noTasks = await one(705, deps(ALL, { listTasks: async () => { throw new Error("down"); } }));
+    assert.deepEqual([noTasks.stage("done").state, noTasks.flow.task_status, noTasks.flow.state], ["unknown", null, "waiting"]);
+    for (const bad of ["not json", JSON.stringify({ schema: "other" })]) {
+        const got = await getTaskFlow({}, deps(ALL, { readFile: () => bad }));
+        assert.equal(got.sources.ci.available, false);
+    }
+    const unknownTask = await one(999);
+    assert.deepEqual([unknownTask.flow.state, unknownTask.stage("done").blocker], ["unknown", "the Tasks API has no task with this number"]);
+});
+
+test("a reader script is run with --json and nothing else", async () => {
+    const calls: string[][] = [];
+    const got = await getTaskFlow({ state: "ready" }, {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/agent_task_flow.py", PYTHON: "python3" }, exists: () => true, listTasks: async () => TASKS,
+        exec: async (file, args) => {
+            calls.push([file, ...args]);
+            return JSON.stringify(doc([{ task: 711, ...FIXTURES[711] }]));
+        },
+    });
+    assert.deepEqual(calls, [["python3", "/hub/agent_task_flow.py", "--json"]]);
+    assert.deepEqual(got.tasks.map((t) => t.task), [711]);
+});
+
+test("summary covers all agent tasks; filters and paging bound the rows", async () => {
+    const all = await getTaskFlow({}, deps());
+    assert.equal(all.schema, TASK_FLOW_SCHEMA);
+    assert.equal(all.summary.tasks, 11); // tasks 670 and 12 carry no agent tag and no observation
+    assert.deepEqual(all.summary.by_state, { not_started: 0, ready: 1, running: 0, waiting: 8, failed: 0, skipped: 1, complete: 1, unknown: 0 });
+    assert.deepEqual(all.summary.waiting_on_owner, [710, 708, 706, 704]);
+    assert.ok(all.tasks.every((t) => t.stages === undefined));
+    const by = async (query: Record<string, unknown>) => (await getTaskFlow(query, deps())).tasks.map((t) => t.task);
+    assert.deepEqual(await by({ state: "waiting", stage: "start" }), [703, 702]);
+    assert.deepEqual(await by({ waiting_on_owner: true, state: "waiting" }), [708, 706, 704]);
+    assert.deepEqual(await by({ run_id: "run-4" }), [704]);
+    assert.deepEqual(await by({ session_id: "s-9" }), [709]);
+    assert.deepEqual(await by({ pr: PR, state: "complete" }), [709]);
+    const page = await getTaskFlow({ limit: 2, offset: 1 }, deps());
+    assert.deepEqual([page.tasks.map((t) => t.task), page.matched, page.truncated], [[710, 709], 11, true]);
+    await assert.rejects(getTaskFlow({ limit: 500 }, deps()));
+    await assert.rejects(getTaskFlow({ tasks: 1 }, deps()));
+});
+
+test("upstream text is bounded and cleaned; only https links without credentials are evidence", async () => {
+    assert.equal(clean("failed\u0000 with token=abc123 and ghp_abcdefghijklmnopqrstuvwx"), "failed with token=[redacted] and [redacted]");
+    const { flow, stage } = await one(720, deps(doc([{
+        task: 720, ...met,
+        loop_run: { run_id: "bad id!", outcome: "failed", reason: `password: hunter2 ${"x".repeat(900)}`, log: "file:///Users/me/.env", at: "not a date" },
+        pr: { url: "https://user:pw@github.com/a/b/pull/1?token=1", state: "open" }, ci: { state: "pending", url: "http://ci.example/1" },
+    }])));
+    assert.ok(stage("start").blocker.startsWith("password: [redacted]") && stage("start").blocker.length <= 300);
+    assert.deepEqual([stage("start").evidence, stage("ci").evidence, flow.pr, flow.run_id], [[], [], null, null]);
+    assert.deepEqual(flow.stages!.map((s) => s.stage), [...STAGES]);
+});
+
+test("get_task_flow is a read-only tool that returns the same model", async () => {
+    const server = new McpServer({ name: "test", version: "0" });
+    registerTaskFlowTools({ server }, deps());
+    const client = new Client({ name: "test", version: "0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    const tool = (await client.listTools()).tools.find((t) => t.name === "get_task_flow")!;
+    assert.deepEqual([tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint], [true, false]);
+    const result = await client.callTool({ name: "get_task_flow", arguments: { task: 706 } });
+    const data = result.structuredContent as { tasks: Array<{ task: number; stage: string; stages: unknown[] }> };
+    assert.deepEqual([data.tasks[0].task, data.tasks[0].stage, data.tasks[0].stages.length], [706, "review", 10]);
+    const refused = await client.callTool({ name: "get_task_flow", arguments: { state: "done" } });
+    assert.equal(refused.isError, true);
+    await Promise.all([client.close(), server.close()]);
+});
