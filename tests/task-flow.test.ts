@@ -210,6 +210,12 @@ test("one task: what the observations lack is asked of the runner as a dry run, 
     assert.deepEqual(await state({ outcome: "eligible" }), ["ready", "start", ""]);
     assert.deepEqual(await state({ outcome: "quota_exhausted", blocker: "4 tasks today" }), ["waiting", "start", "4 tasks today"]);
     assert.deepEqual(await state({ outcome: "waiting_prerequisites", blocker: "its prerequisites are not done" }), ["waiting", "start", "its prerequisites are not done"]);
+    // When the wait began is not known from a dry run; a list too long to name is not cut: the runner's blocker stands.
+    const quota = (await getTaskFlow({ task: 711 }, runner({ outcome: "quota_exhausted", blocker: "4 tasks today" }))).tasks[0];
+    assert.deepEqual([quota.waiting_since, quota.last_observed], [null, NOW]);
+    const long = { outcome: "waiting_prerequisites", blocker: "waiting on 21 tasks", waiting_on: Array.from({ length: 21 }, (_, i) => i + 1) };
+    assert.deepEqual(await state(long), ["waiting", "start", "waiting on 21 tasks"]);
+    assert.equal((await getTaskFlow({ task: 711 }, runner(long))).sources.prerequisites.available, false);
     const pr = (await getTaskFlow({ task: 711 }, runner({ outcome: "waiting_pr", run: { pr: PR } }))).tasks[0];
     assert.deepEqual([pr.pr, pr.stages!.find((s) => s.stage === "pull_request")!.state, pr.stages!.find((s) => s.stage === "ci")!.state], [PR, "complete", "unknown"]);
     // No answer, an answer that says nothing, or a runner that fails: nothing is concluded.

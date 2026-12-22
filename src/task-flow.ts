@@ -185,14 +185,17 @@ export async function readObservations(deps: FlowDeps = {}): Promise<Observation
  */
 export function runnerObservation(answer: RunnerAnswer, at: string): { obs: Record<string, unknown>; read: SourceName[] } {
     const reason = clean(answer.blocker);
-    const loop = (outcome: string) => ({ outcome, reason, at });
+    // `observed_at`, not `at` or `since`: when the wait began is not known from a dry run, so `waiting_since` stays null.
+    const loop = (outcome: string) => ({ outcome, reason, observed_at: at });
     const url = link(answer.run?.pr);
     switch (answer.outcome) {
         // Every check of a real run passed: the prerequisites are met and the loop has no run for the task.
         case "eligible":
             return { obs: { prerequisites: { waiting_on: [], observed_at: at } }, read: ["prerequisites", "loop_runs"] };
         case "waiting_prerequisites": {
-            const waiting = taskNumbers(answer.waiting_on);
+            // Only a whole, valid list names the tasks: a longer or malformed one is not cut, the runner's blocker stands.
+            const given = Array.isArray(answer.waiting_on) ? answer.waiting_on : [];
+            const waiting = given.length <= 20 && taskNumbers(given).length === given.length ? taskNumbers(given) : [];
             return waiting.length
                 ? { obs: { prerequisites: { waiting_on: waiting, observed_at: at }, loop_run: loop("waiting_prerequisites") }, read: ["prerequisites", "loop_runs"] }
                 : { obs: { loop_run: loop("waiting_prerequisites") }, read: ["loop_runs"] };
