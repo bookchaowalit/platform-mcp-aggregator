@@ -61,6 +61,7 @@ import { registerSeoReportTools } from "./tools/seo-report.js";
 import { registerDeliveryContextTools } from "./tools/delivery-context.js";
 import { registerEmailAccountTools } from "./tools/email-accounts.js";
 import { registerTaskRunTools } from "./tools/task-run.js";
+import { registerTaskFlowTools } from "./tools/task-flow.js";
 
 const toolContext: ToolContext = {
     server,
@@ -88,6 +89,7 @@ registerSeoReportTools(toolContext);
 registerDeliveryContextTools({ server });
 registerEmailAccountTools({ server });
 registerTaskRunTools({ server });
+registerTaskFlowTools({ server });
 
 // =====================================================
 // START SERVER

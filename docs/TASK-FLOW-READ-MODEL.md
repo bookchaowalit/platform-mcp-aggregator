@@ -54,7 +54,10 @@ runner_paused, blocked, waiting_prerequisites; `session.state` running, waiting,
 open, merged, closed; `ci.state` pending, passed, failed; `review.state` pending, passed, hold, findings;
 `fix.state` running, waiting, failed, done; `decision.state` waiting, approved, rejected. Any other value makes
 that stage `unknown`. A source missing from `sources`, or not `available: true`, is unavailable, and a record
-beside an unavailable source is ignored.
+beside an unavailable source is ignored. A `prerequisites` record without a valid `waiting_on` list (at most 20
+task numbers) is `unknown`. A file with more than 2000 tasks is not read at all: every observed source is then
+unavailable. A task asked for by number that is neither tagged `agent:*` nor observed is answered but not counted
+in `summary`.
 
 ## Query
 

@@ -144,6 +144,18 @@ test("unavailable data is shown as unknown with the reason, never as progress", 
     }
     const unknownTask = await one(999);
     assert.deepEqual([unknownTask.flow.state, unknownTask.stage("done").blocker], ["unknown", "the Tasks API has no task with this number"]);
+    // A task asked for by number that is not an agent task is answered and never counted in the summary.
+    assert.equal((await getTaskFlow({ task: 12 }, deps())).summary.tasks, 11);
+    // A missing or malformed waiting_on list is unknown, never "prerequisites met".
+    for (const prerequisites of [{}, { waiting_on: "none" }, { waiting_on: [670, "x"] }]) {
+        const bad = await one(711, deps(doc([{ task: 711, prerequisites }])));
+        assert.deepEqual([bad.stage("prerequisites").state, bad.flow.state], ["unknown", "unknown"]);
+    }
+    // More rows than are read: every observed source is unavailable, no state comes from a cut list.
+    const many = await getTaskFlow({}, deps(doc(Array.from({ length: 2001 }, (_, i) => ({ task: i + 1, ...met })))));
+    assert.match(many.sources.ci.reason, /more than 2000 tasks/);
+    assert.equal(many.summary.by_state.ready, 0);
+    assert.equal(clean("Authorization: Bearer abc.def-123 and Bearer zzz999"), "Authorization: Bearer [redacted] and Bearer [redacted]");
 });
 
 test("a reader script is run with --json and nothing else", async () => {

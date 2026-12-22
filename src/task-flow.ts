@@ -72,7 +72,7 @@ export type SourceStatus = { available: boolean; observed_at: string | null; rea
 
 // ---------- sanitizing what upstream gave ----------
 
-const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*)\S+/gi;
+const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?|\b(?:bearer|basic)\s+)\S+/gi;
 
 /** Plain bounded text: no control characters, nothing that looks like a key, at most `limit` characters. */
 export function clean(value: unknown, limit = 300): string {
@@ -122,6 +122,8 @@ function execFile(file: string, args: string[], timeoutMs: number): Promise<stri
 const noSources = (reason: string): Record<SourceName, SourceStatus> =>
     Object.fromEntries(SOURCES.map((s) => [s, { available: false, observed_at: null, reason }])) as Record<SourceName, SourceStatus>;
 
+export const MAX_OBSERVED_TASKS = 2000;
+
 /** The hub's observations as given (any JSON value); every source it does not report as read stays unavailable. */
 export function parseObservations(got: unknown): Observations {
     const doc = rec(got);
@@ -138,7 +140,11 @@ export function parseObservations(got: unknown): Observations {
             : { available: false, observed_at: time(s.observed_at), reason: clean(s.reason) || "the source reported that it could not be read" };
     }
     const tasks = new Map<number, Record<string, unknown>>();
-    for (const row of Array.isArray(doc.tasks) ? doc.tasks.slice(0, 2000) : []) {
+    // Too many rows to pass on: nothing is read, so no state is concluded from a cut list.
+    if (Array.isArray(doc.tasks) && doc.tasks.length > MAX_OBSERVED_TASKS) {
+        return { sources: noSources(`the task flow observations hold more than ${MAX_OBSERVED_TASKS} tasks and were not read`), tasks: new Map() };
+    }
+    for (const row of Array.isArray(doc.tasks) ? doc.tasks : []) {
         const r = rec(row);
         if (r && Number.isInteger(r.task) && (r.task as number) >= 1 && (r.task as number) <= MAX_TASK) tasks.set(r.task as number, r);
     }
@@ -208,7 +214,10 @@ export function buildStages(
 
     const pre = rec(o.prerequisites);
     if (!pre) out.push(absent("prerequisites"));
-    else {
+    // A missing or malformed list is not "nothing to wait for".
+    else if (!Array.isArray(pre.waiting_on) || pre.waiting_on.length > 20 || taskNumbers(pre.waiting_on).length !== pre.waiting_on.length) {
+        out.push(stage("prerequisites", { state: "unknown", blocker: "the prerequisites source gave no readable waiting_on list", last_observed: seen(pre, "prerequisites") }));
+    } else {
         const waiting = taskNumbers(pre.waiting_on);
         out.push(stage("prerequisites", waiting.length
             ? {
@@ -414,10 +423,12 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
     const byNumber = new Map(tasks.map((t) => [t.id, t]));
     // The agent's tasks (any agent:* tag) and every task the hub has an observation for.
     const numbers = new Set([...tasks.filter((t) => t.tags.some((tag) => tag.startsWith("agent:"))).map((t) => t.id), ...observations.tasks.keys()]);
-    if (query.task !== undefined) numbers.add(query.task);
     const statusOf = (n: number) => byNumber.get(n)?.status;
     const all = [...numbers].sort((a, b) => b - a).map((n) => buildTaskFlow(n, byNumber.get(n), observations.tasks.get(n), sources, statusOf));
-    const found = all.filter((f) => (query.task === undefined || f.task === query.task)
+    // A task asked for by number that is not one of them is answered, and stays out of the summary.
+    const asked = query.task !== undefined && !numbers.has(query.task)
+        ? [buildTaskFlow(query.task, byNumber.get(query.task), undefined, sources, statusOf)] : [];
+    const found = [...all, ...asked].filter((f) => (query.task === undefined || f.task === query.task)
         && (!query.state || f.state === query.state) && (!query.stage || f.stage === query.stage)
         && (query.waiting_on_owner === undefined || ownerActs(f) === query.waiting_on_owner)
         && (!query.run_id || f.run_id === query.run_id) && (!query.session_id || f.session_id === query.session_id)
