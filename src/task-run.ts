@@ -6,7 +6,8 @@
  * (`infra/scripts/agent/agent_task_now.py`), named by SOLO_AGENT_TASK_RUNNER: this repository does
  * not know where the hub is. The runner keeps every rule of the scheduled loop (queue, dependencies,
  * daily and per-task limits, pauses, one run at a time, the pull request lifecycle) and answers one
- * JSON line; that answer is passed on. When the runner is not set, missing, silent, or answers about
+ * JSON line; that answer is passed on. `status` asks the runner's read-only `--status` what it has on record
+ * for a request id: that is how a lost answer is asked about, because it can never start a run. When the runner is not set, missing, silent, or answers about
  * another task, the result is `unavailable` and nothing else is tried: no scheduled loop is started
  * in its place, because a loop takes the next task in the queue, not this one.
  */
@@ -25,6 +26,8 @@ export const runTaskNowSchema = {
     dry_run: z.boolean().default(false).describe("true: only say whether it would start"),
     request_id: z.string().regex(REQUEST_ID).optional()
         .describe("Your own id for this request; the same id again returns the first run and starts nothing"),
+    status: z.boolean().default(false)
+        .describe("true: only read what is on record for request_id (needs one); never starts anything"),
 };
 /** Strict: an unknown field (dryRun for dry_run) is refused, never dropped, so a misspelt dry run cannot start a task. */
 export const runTaskNowInputSchema = z.object(runTaskNowSchema).strict();
@@ -35,7 +38,10 @@ export type RunTaskNowInput = z.input<typeof inputSchema>;
 export const OUTCOMES = [
     "eligible", "started", "opened", "failed", "already_running", "already_completed", "waiting_prerequisites",
     "waiting_pr", "quota_exhausted", "host_unavailable", "runner_paused", "invalid_task", "invalid_request", "blocked",
+    "unknown_request",
 ] as const;
+/** Outcomes that mean a real run exists: never a truthful answer to a dry run. */
+const REAL_RUN: readonly string[] = ["started", "opened", "failed"];
 export type Outcome = (typeof OUTCOMES)[number] | "unavailable";
 
 export type RunTaskNowResult = {
@@ -50,7 +56,6 @@ export type RunTaskNowResult = {
     dry_run: boolean;
     duplicate?: boolean;
     waiting_on?: number[];
-    via?: string;
 };
 
 export type RunTaskDeps = {
@@ -86,8 +91,11 @@ function unavailable(input: { task: number; host: string; dry_run: boolean; requ
 function unknownState(input: { task: number; host: string; dry_run: boolean; request_id?: string }, why: string): RunTaskNowResult {
     return {
         ...unavailable(input, `${why}; it is not known whether a run was started`),
+        // The id may not have been recorded before the runner failed, so the same request again could start a
+        // run: only the read-only status question is safe.
         next_action: input.request_id
-            ? `do not start it again: ask with the same request_id (${input.request_id}), which returns the first run and starts nothing new`
+            ? `do not send this request again: ask with status true and the same request_id (${input.request_id}), which `
+                + "only reads what is on record and starts nothing (unknown_request means no run was recorded for it)"
             : "do not send this request again, not even as a dry run: look at the task's own state first (its status, "
                 + `its branch agents/task-t${input.task} and pull request, the hub's agent-tasks log), and send a `
                 + "request_id with the next request so a lost answer can be asked about",
@@ -118,13 +126,12 @@ export function readAnswer(stdout: string, task: number): RunTaskNowResult | und
         requested_host: text(a.requested_host, 8),
         host: text(a.host, 8) || null,
         request_id: text(a.request_id, 64),
-        run: Object.fromEntries(["branch", "repo", "pr", "log", "session", "request_id"]
+        run: Object.fromEntries(["branch", "repo", "pr", "log", "session"]
             .filter((k) => typeof run[k] === "string").map((k) => [k, text(run[k], 300)])),
         next_action: text(a.next_action),
         dry_run: a.dry_run === true,
         ...(a.duplicate === true ? { duplicate: true } : {}),
         ...(waiting.length ? { waiting_on: waiting } : {}),
-        ...(text(a.via, 8) ? { via: text(a.via, 8) } : {}),
     };
 }
 
@@ -138,6 +145,9 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
             + "request_id 1-64 letters, digits, dot, dash or underscore");
     }
     const input = parsed.data;
+    if (input.status && (!input.request_id || input.dry_run)) {
+        throw new RunTaskInputError("status true needs a request_id and no dry_run: it only reads what is on record for that id");
+    }
     const env = deps.env ?? process.env;
     const runner = (env.SOLO_AGENT_TASK_RUNNER ?? "").trim();
     if (!runner) return unavailable(input, "the hub's targeted task runner is not set up for this server (SOLO_AGENT_TASK_RUNNER)");
@@ -146,16 +156,27 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
     }
     const args = [runner, String(input.task), "--host", input.host];
     if (input.request_id) args.push("--request-id", input.request_id);
-    if (input.dry_run) args.push("--dry-run");
+    if (input.status) args.push("--status");
+    else if (input.dry_run) args.push("--dry-run");
+    // A status question only reads: when its answer is lost, nothing was started by it and it may be asked again.
+    const lost = (why: string): RunTaskNowResult => (input.status
+        ? { ...unavailable(input, why), next_action: "this status question started nothing; ask it again" }
+        : unknownState(input, why));
     let stdout: string;
     try {
         stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, RUN_TIMEOUT_MS);
     } catch {
-        return unknownState(input, "the hub's targeted task runner did not answer");
+        return lost("the hub's targeted task runner did not answer");
     }
     const answer = readAnswer(stdout, input.task);
-    if (!answer) return unknownState(input, "the hub's targeted task runner gave no answer about this task");
-    // A dry run that came back as started would mean the runner ignored the flag: never report it as fine.
-    if (input.dry_run && !answer.dry_run) return unknownState(input, "the runner did not confirm the dry run");
+    if (!answer) return lost("the hub's targeted task runner gave no answer about this task");
+    // A dry run that came back as a real run would mean the runner ignored the flag: never report it as fine,
+    // whatever dry_run the answer echoes.
+    if (input.dry_run && (!answer.dry_run || REAL_RUN.includes(answer.outcome))) {
+        return unknownState(input, "the runner did not confirm the dry run");
+    }
+    if (!input.status && answer.outcome === "unknown_request") {
+        return unknownState(input, "the runner answered a status question that was not asked");
+    }
     return answer;
 }

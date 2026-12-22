@@ -114,17 +114,42 @@ test("an unready hub interface is unavailable, with no other way tried", async (
     }
     assert.match(unset.next_action, /nothing was started/);  // never called: this one is certain
     const lost = await runTaskNow({ task: 677, request_id: "r9" }, deps(new Error("timeout")));
-    assert.match(lost.next_action, /same request_id \(r9\)/);
+    // the id may never have been recorded, so the same request again is not the advice: the read-only status is
+    assert.match(lost.next_action, /do not send this request again: ask with status true and the same request_id \(r9\)/);
     assert.equal(calls.length, 7);  // one call each: never a second command after a failure
     const ignored = await runTaskNow({ task: 677, dry_run: true }, deps(line("started")));
     assert.equal(ignored.outcome, "unavailable");  // a dry run answered as a real start is not reported as fine
     // the runner may ignore dry_run, so another dry run is never the advice: the task's own state is
     assert.match(ignored.next_action, /not even as a dry run/);
     assert.doesNotMatch(ignored.next_action, /dry_run true/);
+    // an answer that echoes dry_run true but names a real run contradicts itself: not reported as fine either
+    for (const outcome of ["started", "opened", "failed"]) {
+        const mixed = await runTaskNow({ task: 677, dry_run: true }, deps(JSON.stringify({ ...FIXTURES.started, outcome, dry_run: true })));
+        assert.deepEqual([mixed.outcome, /not known whether a run was started/.test(mixed.blocker)], ["unavailable", true], outcome);
+    }
+});
+
+test("status only reads what is on record for a request id and never starts a run", async () => {
+    const calls: string[][] = [];
+    const unknown = { ...base, task: 677, outcome: "unknown_request", blocker: "this machine has no request with this id", request_id: "r9", next_action: "" };
+    const none = await runTaskNow({ task: 677, request_id: "r9", status: true }, deps(JSON.stringify(unknown), calls));
+    assert.deepEqual(calls, [["python3", RUNNER, "677", "--host", "auto", "--request-id", "r9", "--status"]]);
+    assert.equal(none.outcome, "unknown_request");
+    const found = await runTaskNow({ task: 677, request_id: "r1", status: true }, deps(JSON.stringify({ ...FIXTURES.started, duplicate: true })));
+    assert.deepEqual([found.outcome, found.duplicate], ["started", true]);
+    // a status question is about one id, and is never a dry run or a start
+    for (const bad of [{ task: 677, status: true }, { task: 677, status: true, request_id: "r9", dry_run: true }, { task: 677, status: "yes", request_id: "r9" }]) {
+        await assert.rejects(runTaskNow(bad, deps(line("started"), calls)), RunTaskInputError, JSON.stringify(bad));
+    }
+    assert.equal(calls.length, 1);
+    // a lost status answer started nothing; a status answer to a request that was not a status question is not passed on
+    const lost = await runTaskNow({ task: 677, request_id: "r9", status: true }, deps(new Error("timeout")));
+    assert.deepEqual([lost.outcome, /started nothing/.test(lost.next_action)], ["unavailable", true]);
+    assert.equal((await runTaskNow({ task: 677, request_id: "r9" }, deps(JSON.stringify(unknown)))).outcome, "unavailable");
 });
 
 test("only known fields of the answer are passed on", () => {
-    const answer = readAnswer(JSON.stringify({ ...FIXTURES.started, token: "x", run: { branch: "b", secret: "y", pr: 5 } }), 677)!;
+    const answer = readAnswer(JSON.stringify({ ...FIXTURES.started, token: "x", via: "mac", run: { branch: "b", secret: "y", pr: 5, request_id: "r1" } }), 677)!;
     assert.deepEqual(Object.keys(answer).sort(),
         ["blocker", "dry_run", "host", "next_action", "outcome", "request_id", "requested_host", "run", "task"]);
     assert.deepEqual(answer.run, { branch: "b" });
@@ -188,15 +213,21 @@ test("the owner is asked before a real start, and a no starts nothing", async ()
     assert.equal((started.structuredContent as { outcome: string }).outcome, "started");
 });
 
-test("a client that cannot be asked is refused when confirmation is required", async () => {
-    const calls: string[][] = [];
+test("a client that cannot be asked never starts a run, unless the owner turned the question off", async () => {
     const before = process.env.EMPIRE_MCP_CONFIRM;
-    process.env.EMPIRE_MCP_CONFIRM = "require";
     try {
-        const client = await connect(deps(line("started"), calls));
-        const reply = await client.callTool({ name: "run_task_now", arguments: { task: 677 } });
-        assert.equal(reply.isError, true);
-        assert.deepEqual(calls, []);
+        for (const mode of [undefined, "ask", "require", "off"]) {
+            if (mode === undefined) delete process.env.EMPIRE_MCP_CONFIRM;
+            else process.env.EMPIRE_MCP_CONFIRM = mode;
+            const calls: string[][] = [];
+            const client = await connect(deps(line("started"), calls));
+            const reply = await client.callTool({ name: "run_task_now", arguments: { task: 677 } });
+            assert.equal(reply.isError === true, mode !== "off", String(mode));
+            assert.equal(calls.length, mode === "off" ? 1 : 0, String(mode));
+            // a status question only reads, so it is not asked about
+            const status = await client.callTool({ name: "run_task_now", arguments: { task: 677, request_id: "r1", status: true } });
+            assert.equal(status.isError, undefined, String(mode));
+        }
     } finally {
         if (before === undefined) delete process.env.EMPIRE_MCP_CONFIRM;
         else process.env.EMPIRE_MCP_CONFIRM = before;
