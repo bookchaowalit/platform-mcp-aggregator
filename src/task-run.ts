@@ -175,6 +175,10 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
     if (input.dry_run && (!answer.dry_run || REAL_RUN.includes(answer.outcome))) {
         return unknownState(input, "the runner did not confirm the dry run");
     }
+    // A status answer is about one request id: an answer for another id, or none, is not this request's state.
+    if (input.status && answer.request_id !== input.request_id) {
+        return lost("the hub's targeted task runner answered about another request id");
+    }
     if (!input.status && answer.outcome === "unknown_request") {
         return unknownState(input, "the runner answered a status question that was not asked");
     }

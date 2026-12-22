@@ -146,6 +146,11 @@ test("status only reads what is on record for a request id and never starts a ru
     const lost = await runTaskNow({ task: 677, request_id: "r9", status: true }, deps(new Error("timeout")));
     assert.deepEqual([lost.outcome, /started nothing/.test(lost.next_action)], ["unavailable", true]);
     assert.equal((await runTaskNow({ task: 677, request_id: "r9" }, deps(JSON.stringify(unknown)))).outcome, "unavailable");
+    // a status answer about another request id, or with none, is not this request's state
+    for (const other of [{ ...FIXTURES.started, request_id: "r2" }, { ...FIXTURES.started, request_id: undefined }]) {
+        const wrong = await runTaskNow({ task: 677, request_id: "r9", status: true }, deps(JSON.stringify(other)));
+        assert.deepEqual([wrong.outcome, /another request id/.test(wrong.blocker)], ["unavailable", true]);
+    }
 });
 
 test("only known fields of the answer are passed on", () => {
