@@ -16,13 +16,14 @@ import { existsSync } from "fs";
 import { isAbsolute } from "path";
 import { z } from "zod";
 
-export const TASK_HOSTS = ["auto", "mac", "wsl"] as const;
+// Phase 1 of the hub runner: a task is started by number on the Mac only (WSL stays the scheduled job's backup).
+export const TASK_HOSTS = ["auto", "mac"] as const;
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const MAX_TASK = 999_999_999;
 
 export const runTaskNowSchema = {
     task: z.number().int().min(1).max(MAX_TASK).describe("The task number (the task must be todo and tagged agent:claude)"),
-    host: z.enum(TASK_HOSTS).default("auto").describe("Where to run it; a named host is never swapped for another"),
+    host: z.enum(TASK_HOSTS).default("auto").describe("Where to run it: auto or mac (only the Mac starts a task by number)"),
     dry_run: z.boolean().default(false).describe("true: only say whether it would start"),
     request_id: z.string().regex(REQUEST_ID).optional()
         .describe("Your own id for this request; the same id again returns the first run and starts nothing"),
@@ -141,7 +142,7 @@ export class RunTaskInputError extends Error {}
 export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<RunTaskNowResult> {
     const parsed = inputSchema.safeParse(raw);
     if (!parsed.success) {
-        throw new RunTaskInputError("task must be a task number, host one of auto, mac, wsl, dry_run true or false, "
+        throw new RunTaskInputError("task must be a task number, host auto or mac, dry_run true or false, "
             + "request_id 1-64 letters, digits, dot, dash or underscore");
     }
     const input = parsed.data;

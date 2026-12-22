@@ -25,7 +25,7 @@ const FIXTURES: Record<string, Record<string, unknown>> = {
     runner_paused: { ...base, task: 677, outcome: "runner_paused", blocker: "the agent-tasks loop is paused on the Mac", next_action: "resume the loop" },
     daily_quota: { ...base, task: 677, outcome: "quota_exhausted", blocker: "6 owner tasks in the last 24 hours (the limit is 6)", next_action: "wait" },
     open_pr: { ...base, task: 677, outcome: "waiting_pr", blocker: "its pull request is waiting for review and merge", run: { pr: PR }, next_action: "wait for the pull request" },
-    host_unavailable: { ...base, task: 677, outcome: "host_unavailable", blocker: "WSL did not answer", requested_host: "wsl", host: "wsl", next_action: "check that machine" },
+    host_unavailable: { ...base, task: 677, outcome: "host_unavailable", blocker: "only the Mac starts a task by number", requested_host: "mac", host: "wsl", next_action: "check that machine" },
 };
 
 function deps(answer: string | Error, calls: string[][] = []): RunTaskDeps {
@@ -43,8 +43,8 @@ const line = (name: string) => `log noise\n${JSON.stringify(FIXTURES[name])}\n`;
 
 test("the checked request is the only thing handed to the hub runner", async () => {
     const calls: string[][] = [];
-    const result = await runTaskNow({ task: 677, host: "wsl", dry_run: true, request_id: "abc-1" }, deps(line("eligible"), calls));
-    assert.deepEqual(calls, [["python3", RUNNER, "677", "--host", "wsl", "--request-id", "abc-1", "--dry-run"]]);
+    const result = await runTaskNow({ task: 677, host: "mac", dry_run: true, request_id: "abc-1" }, deps(line("eligible"), calls));
+    assert.deepEqual(calls, [["python3", RUNNER, "677", "--host", "mac", "--request-id", "abc-1", "--dry-run"]]);
     assert.equal(result.outcome, "eligible");
     assert.deepEqual(result.run, { branch: "agents/task-t677", repo: "example/site" });
     const plain: string[][] = [];
@@ -70,7 +70,7 @@ test("invalid hosts, tasks and ids are refused before anything runs", async () =
     const calls: string[][] = [];
     for (const bad of [
         { task: 0 }, { task: -1 }, { task: 1.5 }, { task: "677" }, { task: "677; id" }, { task: 1e12 }, {},
-        { task: 677, host: "fedora" }, { task: 677, host: "wsl; id" }, { task: 677, dry_run: "yes" },
+        { task: 677, host: "fedora" }, { task: 677, host: "wsl" }, { task: 677, host: "mac; id" }, { task: 677, dry_run: "yes" },
         { task: 677, request_id: "a b" }, { task: 677, request_id: "$(id)" }, { task: 677, request_id: "" },
         { task: 677, command: "id" },
     ]) {
@@ -89,8 +89,8 @@ test("blockers from the runner are passed on as they are", async () => {
     assert.deepEqual([quota.outcome, /limit is 6/.test(quota.blocker)], ["quota_exhausted", true]);
     const pr = await runTaskNow({ task: 677 }, deps(line("open_pr")));
     assert.deepEqual([pr.outcome, pr.run.pr], ["waiting_pr", PR]);
-    const host = await runTaskNow({ task: 677, host: "wsl" }, deps(line("host_unavailable")));
-    assert.deepEqual([host.outcome, host.host, host.requested_host], ["host_unavailable", "wsl", "wsl"]);
+    const host = await runTaskNow({ task: 677, host: "mac" }, deps(line("host_unavailable")));
+    assert.deepEqual([host.outcome, host.host, host.requested_host], ["host_unavailable", "wsl", "mac"]);
 });
 
 test("an unready hub interface is unavailable, with no other way tried", async () => {
@@ -256,8 +256,8 @@ console.log(JSON.stringify({ task: Number(task), outcome: rest.includes("--dry-r
     const env = { SOLO_AGENT_TASK_RUNNER: runner, PYTHON: process.execPath };  // node stands in for python3
     const dry = await runTaskNow({ task: 677, dry_run: true, request_id: "e2e-1" }, { env });
     assert.deepEqual([dry.outcome, dry.request_id, dry.run.branch, dry.dry_run], ["eligible", "e2e-1", "agents/task-t677", true]);
-    const real = await runTaskNow({ task: 675, host: "wsl" }, { env });
-    assert.deepEqual([real.outcome, real.requested_host, real.request_id], ["started", "wsl", "made-here"]);
+    const real = await runTaskNow({ task: 675, host: "mac" }, { env });
+    assert.deepEqual([real.outcome, real.requested_host, real.request_id], ["started", "mac", "made-here"]);
     const broken = join(dir, "broken.mjs");
     writeFileSync(broken, "process.exit(3);\n");
     assert.equal((await runTaskNow({ task: 677 }, { env: { ...env, SOLO_AGENT_TASK_RUNNER: broken } })).outcome, "unavailable");

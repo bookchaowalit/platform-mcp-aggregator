@@ -28,7 +28,7 @@ up to. Every link keeps its `evidence` and `confidence`; an `inferred` or `unkno
 unverified. The registry holds Infisical paths, never secret values.
 
 `task-run.ts` registers `run_task_now`: start one of the owner's agent tasks now by its number. It checks the
-request (task number, host `auto|mac|wsl`, `dry_run`, `request_id`) and hands exactly those, as separate arguments,
+request (task number, host `auto|mac`; only the Mac starts a task by number, `dry_run`, `request_id`) and hands exactly those, as separate arguments,
 to the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER`; the runner keeps every rule of the scheduled loop and
 its structured answer (outcome, blocker, host, request and run reference, next action) is passed on. A real start asks
 the person first (`EMPIRE_MCP_CONFIRM`); a dry run does not. When the runner is not set, missing or silent the answer
