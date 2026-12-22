@@ -26,3 +26,13 @@ tool มี `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`,
 `email-accounts.yaml` (found through `SOLO_EMAIL_REGISTRY`, else `SOLO_REGISTRY_DIR/registries`): which addresses exist and which services each is signed
 up to. Every link keeps its `evidence` and `confidence`; an `inferred` or `unknown` link must be reported as
 unverified. The registry holds Infisical paths, never secret values.
+
+`task-run.ts` registers `run_task_now`: start one of the owner's agent tasks now by its number. It checks the
+request (task number, host `auto|mac`; only the Mac starts a task by number, `dry_run`, `request_id`) and hands exactly those, as separate arguments,
+to the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER`; the runner keeps every rule of the scheduled loop and
+its structured answer (outcome, blocker, host, request and run reference, next action) is passed on. A real start asks
+the person first (`EMPIRE_MCP_CONFIRM`); a dry run does not. When the runner is not set, missing or silent the answer
+is `unavailable`: no scheduled loop is started in its place, because a loop takes the next task, not this one.
+Unknown fields are refused (the strict schema is what is registered), so `dryRun` for `dry_run` never starts a task.
+When the runner was called and its answer was lost, the blocker says it is not known whether a run was started and
+the next action is to ask with the same `request_id`, not to send the request again; the tool is not marked idempotent.
