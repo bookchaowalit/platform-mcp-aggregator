@@ -1,6 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getTaskFlow, taskFlowInputSchema, type FlowDeps } from "../task-flow.js";
+import { runTaskNow } from "../task-run.js";
 import { openTaskStore } from "../task-store.js";
+
+/** A status question does not wait as long as a start: a slower dry run leaves those sources unknown. */
+const ASK_RUNNER_TIMEOUT_MS = 45_000;
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -21,6 +25,8 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
         try {
             const result = await getTaskFlow(input, {
                 listTasks: () => openTaskStore("legacy-mcp", { channel: "mcp" }).list({ include_archived: false }),
+                // A dry run: the runner checks and answers, it starts and records nothing.
+                askRunner: (task) => runTaskNow({ task, dry_run: true }, { timeoutMs: ASK_RUNNER_TIMEOUT_MS }),
                 ...deps,
             });
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result as Record<string, unknown> };

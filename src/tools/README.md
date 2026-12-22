@@ -39,5 +39,6 @@ the next action is to ask with the same `request_id`, not to send the request ag
 
 `task-flow.ts` registers `get_task_flow`: a read-only view of where each agent task stands and what blocks it (a
 summary of all tasks, filters, and every stage of one task). It joins the task (Tasks API) with the hub's
-observations named by `SOLO_AGENT_TASK_FLOW`; a source that is not available makes its stages `unknown`, never
-progress. Contract and rules: `docs/TASK-FLOW-READ-MODEL.md`.
+observations named by `SOLO_AGENT_TASK_FLOW`; for one task asked for by number, what those did not give about its
+prerequisites, loop and pull request is asked of the hub's targeted runner (`SOLO_AGENT_TASK_RUNNER`) as a dry run,
+which starts nothing. A source that is not available makes its stages `unknown`, never progress. Contract and rules: `docs/TASK-FLOW-READ-MODEL.md`.

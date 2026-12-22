@@ -96,7 +96,7 @@ test("fix retry: the fix stage applies, counts as a milestone and gives the next
     assert.match(flow.blocker, /attempt 1 of 2/);
     assert.deepEqual([stage("ci").state, stage("ci").blocker], ["failed", "failing checks: test, lint"]);
     assert.equal(flow.milestones.total, 9);
-    // Once the fix job finished, the failure it repaired no longer decides the state: the pending review does.
+    // Once the fix job finished, the furthest active stage decides: here the pending review.
     const repaired = await one(707, deps(doc([{ task: 707, ...FIXTURES[707], fix: { state: "done" } }])));
     assert.deepEqual([repaired.flow.state, repaired.flow.stage], ["waiting", "review"]);
 });
@@ -156,6 +156,72 @@ test("unavailable data is shown as unknown with the reason, never as progress", 
     assert.match(many.sources.ci.reason, /more than 2000 tasks/);
     assert.equal(many.summary.by_state.ready, 0);
     assert.equal(clean("Authorization: Bearer abc.def-123 and Bearer zzz999"), "Authorization: Bearer [redacted] and Bearer [redacted]");
+});
+
+test("an observed blocker is not hidden by a blocked task, a finished fix, an unread source or a missing prerequisites source", async () => {
+    const blocked = (obs: Record<string, unknown>, sources: Record<string, unknown> = read) =>
+        one(730, deps(doc([{ task: 730, ...obs }], sources), { listTasks: async () => [task(730, "blocked")] }));
+    // A task marked blocked: the closed pull request or the loop's refusal is the cause, with its own source.
+    const closed = await blocked({ ...opened, pr: { url: PR, state: "closed" } });
+    assert.deepEqual([closed.flow.state, closed.flow.stage, closed.flow.blocker, closed.flow.blocker_source],
+        ["failed", "pull_request", "the pull request was closed without merging", "pull_requests"]);
+    const refused = await blocked({ ...met, loop_run: { outcome: "blocked", reason: "the repository is archived" } });
+    assert.deepEqual([refused.flow.stage, refused.flow.blocker, refused.flow.blocker_source], ["start", "the repository is archived", "loop_runs"]);
+    const bare = await blocked({ ...met });
+    assert.deepEqual([bare.flow.state, bare.flow.stage, bare.flow.blocker], ["waiting", "done", "the task is marked blocked"]);
+    // A finished fix job does not clear a failure: CI and the review say so themselves.
+    const fixed = (more: Record<string, unknown>) => one(707, deps(doc([{ task: 707, ...FIXTURES[707], fix: { state: "done" }, ...more }])));
+    assert.deepEqual([(await fixed({ review: { state: "passed" } })).flow.state, (await fixed({ review: { state: "passed" } })).flow.stage], ["failed", "ci"]);
+    const again = await fixed({ ci: { state: "passed" }, review: { state: "findings", reason: "a new finding after the fix" } });
+    assert.deepEqual([again.flow.state, again.flow.stage, again.flow.blocker], ["failed", "review", "a new finding after the fix"]);
+    // Partial: only the loop source was read. Skipped work keeps its reason and retry time.
+    const loopOnly = { loop_runs: read.loop_runs };
+    const skipped = await one(710, deps(doc([{ task: 710, loop_run: { outcome: "no_change", reason: "nothing to change", next_retry: "2026-12-23T02:00:00Z" } }], loopOnly)));
+    assert.deepEqual([skipped.flow.state, skipped.flow.stage, skipped.flow.blocker, skipped.flow.next_retry],
+        ["skipped", "start", "nothing to change", "2026-12-23T02:00:00.000Z"]);
+    assert.equal(skipped.flow.milestones.unknown, 6);
+    // The loop waits for prerequisites and the prerequisites source was not read: the wait and its blocker stay.
+    const wait = { outcome: "waiting_prerequisites", reason: "waiting on #670", since: "2026-12-21T08:00:00Z" };
+    const waits = await one(701, deps(doc([{ task: 701, loop_run: wait }], loopOnly)));
+    assert.deepEqual([waits.flow.state, waits.flow.stage, waits.flow.blocker, waits.flow.blocker_source, waits.flow.waiting_since],
+        ["waiting", "start", "waiting on #670", "loop_runs", "2026-12-21T08:00:00.000Z"]);
+    // With the prerequisites read, that stage names the tasks and decides.
+    const named = await one(701, deps(doc([{ task: 701, ...FIXTURES[701], loop_run: wait }])));
+    assert.deepEqual([named.flow.stage, named.stage("start").state], ["prerequisites", "not_started"]);
+});
+
+test("one task: what the observations lack is asked of the runner as a dry run, for that task only", async () => {
+    const asked: number[] = [];
+    const runner = (answer: Record<string, unknown>, more: FlowDeps = {}): FlowDeps => ({
+        env: {}, listTasks: async () => TASKS, now: () => new Date(NOW),
+        askRunner: async (n) => { asked.push(n); return { blocker: "", run: {}, ...answer } as { outcome: string; blocker: string; run: Record<string, unknown> }; },
+        ...more,
+    });
+    const waiting = await getTaskFlow({ task: 701 }, runner({ outcome: "waiting_prerequisites", blocker: "waiting on #670", waiting_on: [670] }));
+    assert.deepEqual([waiting.tasks[0].state, waiting.tasks[0].stage, waiting.tasks[0].blocker], ["waiting", "prerequisites", "waiting on #670 (in_progress)"]);
+    assert.deepEqual([waiting.sources.prerequisites, waiting.sources.sessions.available],
+        [{ available: true, observed_at: NOW, reason: "", only_task: 701 }, false]);
+    // The other tasks were not asked about: their stages stay unknown, and the summary counts the asked task as read.
+    assert.deepEqual([waiting.summary.by_state.waiting, waiting.summary.by_state.unknown], [1, 9]);
+    const state = async (answer: Record<string, unknown>, n = 711) => {
+        const row = (await getTaskFlow({ task: n }, runner(answer))).tasks[0];
+        return [row.state, row.stage, row.blocker];
+    };
+    assert.deepEqual(await state({ outcome: "eligible" }), ["ready", "start", ""]);
+    assert.deepEqual(await state({ outcome: "quota_exhausted", blocker: "4 tasks today" }), ["waiting", "start", "4 tasks today"]);
+    assert.deepEqual(await state({ outcome: "waiting_prerequisites", blocker: "its prerequisites are not done" }), ["waiting", "start", "its prerequisites are not done"]);
+    const pr = (await getTaskFlow({ task: 711 }, runner({ outcome: "waiting_pr", run: { pr: PR } }))).tasks[0];
+    assert.deepEqual([pr.pr, pr.stages!.find((s) => s.stage === "pull_request")!.state, pr.stages!.find((s) => s.stage === "ci")!.state], [PR, "complete", "unknown"]);
+    // No answer, an answer that says nothing, or a runner that fails: nothing is concluded.
+    for (const d of [runner({ outcome: "unavailable" }), runner({ outcome: "invalid_task" }), runner({}, { askRunner: async () => { throw new Error("down"); } })]) {
+        const got = await getTaskFlow({ task: 711 }, d);
+        assert.deepEqual([got.tasks[0].state, got.sources.loop_runs.available, got.sources.loop_runs.only_task], ["unknown", false, undefined]);
+    }
+    // Never asked without a task number, nor when the observations already gave those sources (they win).
+    asked.length = 0;
+    await getTaskFlow({}, runner({ outcome: "eligible" }));
+    const kept = await one(702, deps(ALL, { askRunner: async (n) => { asked.push(n); return { outcome: "eligible", blocker: "", run: {} }; } }));
+    assert.deepEqual([asked, kept.flow.blocker], [[], "4 tasks today (the limit is 4)"]);
 });
 
 test("a reader script is run with --json and nothing else", async () => {

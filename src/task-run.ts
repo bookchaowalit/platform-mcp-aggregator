@@ -64,6 +64,8 @@ export type RunTaskDeps = {
     exists?: (path: string) => boolean;
     /** Runs the command with separate arguments (never a shell) and gives its stdout, or throws. */
     exec?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
+    /** How long to wait for the runner's answer (default RUN_TIMEOUT_MS); a read-only caller waits less. */
+    timeoutMs?: number;
 };
 
 export const RUN_TIMEOUT_MS = 240_000;
@@ -165,7 +167,7 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
         : unknownState(input, why));
     let stdout: string;
     try {
-        stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, RUN_TIMEOUT_MS);
+        stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, deps.timeoutMs ?? RUN_TIMEOUT_MS);
     } catch {
         return lost("the hub's targeted task runner did not answer");
     }

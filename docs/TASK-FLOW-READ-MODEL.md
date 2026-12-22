@@ -20,12 +20,32 @@ Code: `src/task-flow.ts` (model), `src/tools/task-flow.ts` (tool), `tests/task-f
 |---|---|---|
 | `tasks` | the Tasks API, as `list_tasks` does | task status, title, the `agent:*` tag |
 | `prerequisites`, `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes`, `decisions` | the hub's observations named by `SOLO_AGENT_TASK_FLOW` | everything about the run |
+| `prerequisites`, `loop_runs`, `pull_requests` of one task asked for by number, where the observations did not give them | the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER` (the reader `run_task_now` uses), asked as a dry run | whether the task would start and, if not, why |
+
+### The runner's dry run (one task)
+
+With `task` in the query, and only for the three sources above that the observations did not give, the server asks
+`agent_task_now.py <task> --host auto --dry-run` (45 s limit). A dry run starts and records nothing. Its answer is
+read as follows, and a source it fills carries `only_task` in `sources`: it was read for that task, not for the others.
+
+| Runner outcome | Read as |
+|---|---|
+| `eligible` | prerequisites met; the loop has no run for the task (`ready` when the task is `todo`) |
+| `waiting_prerequisites` | `prerequisites` waiting on the tasks it names; without names, `start` waiting with the runner's blocker |
+| `quota_exhausted`, `host_unavailable`, `runner_paused`, `blocked` | `start` waiting with the runner's blocker |
+| `already_running` | `start` complete |
+| `waiting_pr`, `already_completed` with a pull request link | `start` complete, the pull request open or merged |
+| anything else, no answer, or the runner not set up | nothing: the sources stay unavailable |
+
+The summary rows of the other tasks are not asked about: without the observations their run stages stay `unknown`.
+`sessions`, `ci`, `reviews`, `fixes` and `decisions` come from the observations only.
 
 `SOLO_AGENT_TASK_FLOW` is an absolute path. A `.json` file is read as it is (a snapshot or a fixture); any other
 file is run as `python3 <file> --json` (30 s limit, no shell, no other argument) and must print the same JSON.
 This repository does not ship that reader and does not collect loop, session, pull request or CI data itself.
 Until the hub writes the observations, those sources are reported `available: false` and their stages are
-`unknown`; the task status still comes from the Tasks API. Each source is separate, so a partial file gives a
+`unknown`, except what the runner's dry run gives for one task (below); the task status still comes from the
+Tasks API. Each source is separate, so a partial file gives a
 partial answer.
 
 ### Observations (`solo-empire.task-flow-observations.v1`)
@@ -73,7 +93,8 @@ All fields optional; unknown fields are refused.
 
 ## Answer
 
-`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`), `summary` (`tasks`,
+`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`, and `only_task` when it
+was read for the asked task only), `summary` (`tasks`,
 `by_state`, `waiting_on_owner`: counted over every task, whatever the filters), `matched`, `offset`, `truncated`
 and `tasks`. The tasks are those tagged `agent:*` that are not archived, plus every task the observations name.
 
@@ -100,9 +121,15 @@ Rules:
 - `complete` only when the task's own status is `done`. A loop run that exited cleanly without doing the task
   (`skipped`, `no_change`) is `skipped` at `start`; a merged pull request with the task not marked done is
   `waiting` at `done`.
-- Otherwise the furthest stage that is running, waiting or failed decides the state (a CI or review failure no
-  longer does once the fix job is `done`); with none, the first `unknown` stage, then `ready`, then `skipped`,
-  then `not_started`.
+- Otherwise the furthest stage that is running, waiting or failed decides the state. A CI or review failure
+  decides until its own source reports another state: a fix job that is `done` does not clear it. With none, the
+  first `skipped` stage, then `ready` (observed skipped work, with its reason and retry time, and an observed
+  ready start are shown even when other sources were not read; `milestones.unknown` counts the stages without
+  data), then the first `unknown` stage, then `not_started`.
+- A task marked `blocked` is `waiting` at `done` ("the task is marked blocked") only when no other stage is
+  running, waiting or failed; otherwise that stage, with its own blocker and source, decides.
+- A loop outcome `waiting_prerequisites` is `waiting` at `start` with the loop's blocker, unless the
+  `prerequisites` stage was read as waiting: then that stage names the tasks and decides.
 - `ready` only when prerequisites are observed met, the loop source was read and has no run, and the task is `todo`.
 - A stage without an observation is `not_started` when its source was read and `unknown` (blocker `no data: ...`)
   when it was not. Progress is never estimated.
