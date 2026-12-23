@@ -3,7 +3,7 @@ import { after, afterEach, before, test } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { automationToken, overrideTaskStoreForTests, type TaskStore } from "../src/task-store.js";
@@ -86,6 +86,19 @@ test("a blank file counts as none, and the next place is tried", () => {
         writeFileSync(join(home, "legacy-mcp.jwt"), "made-up\n", { mode: 0o600 });
         assert.equal(automationToken("legacy-mcp", {}, root, root), "made-up");
     } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("a token folder that cannot be opened is an error, not a missing token", { skip: process.getuid?.() === 0 }, () => {
+    const root = mkdtempSync(join(tmpdir(), "closed-"));
+    const local = join(root, ".runtime", "automation-tokens");
+    mkdirSync(local, { recursive: true });
+    chmodSync(local, 0o000);
+    try {
+        assert.throws(() => automationToken("legacy-mcp", {}, root, root), { code: "EACCES" });
+    } finally {
+        chmodSync(local, 0o700);
         rmSync(root, { recursive: true, force: true });
     }
 });
