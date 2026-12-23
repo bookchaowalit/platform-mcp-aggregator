@@ -3,7 +3,10 @@ import { after, afterEach, before, test } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { overrideTaskStoreForTests, type TaskStore } from "../src/task-store.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { automationToken, overrideTaskStoreForTests, type TaskStore } from "../src/task-store.js";
 import { registerTasksTools } from "../src/tools/tasks.js";
 
 let available: string[] = [];
@@ -69,5 +72,20 @@ test("a legacy token file that is refused says why; the reader does not hide it"
         assert.match((await call("list_tasks")).text, /refusing token file for legacy-mcp/);
     } finally {
         refused = "";
+    }
+});
+
+test("a blank file counts as none, and the next place is tried", () => {
+    const root = mkdtempSync(join(tmpdir(), "blank-"));
+    try {
+        const local = join(root, ".runtime", "automation-tokens");
+        const home = join(root, ".config", "empire-platform", "tokens");
+        for (const dir of [local, home]) mkdirSync(dir, { recursive: true });
+        writeFileSync(join(local, "legacy-mcp.jwt"), " \n", { mode: 0o600 });
+        assert.throws(() => automationToken("legacy-mcp", {}, root, root), /no token for automation/);
+        writeFileSync(join(home, "legacy-mcp.jwt"), "made-up\n", { mode: 0o600 });
+        assert.equal(automationToken("legacy-mcp", {}, root, root), "made-up");
+    } finally {
+        rmSync(root, { recursive: true, force: true });
     }
 });

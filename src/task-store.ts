@@ -607,13 +607,14 @@ export function automationToken(
     name: string, env: NodeJS.ProcessEnv = process.env, root: string = REPO_ROOT, home: string = homedir(),
 ): string {
     const key = "EMPIRE_AUTOMATION_TOKEN_" + name.toUpperCase().replace(/-/g, "_");
-    if (env[key]) return env[key] as string;
+    if (env[key]?.trim()) return env[key] as string;
     const first = resolve(root, ".runtime", "automation-tokens", `${name}.jwt`);
     for (const path of [first, resolve(home, ".config", "empire-platform", "tokens", `${name}.jwt`)]) {
         if (!existsSync(path)) continue;
         const mode = statSync(path).mode;
         if (mode & 0o077) throw new Error(`refusing token file ${path}: mode ${(mode & 0o777).toString(8)} is group/world accessible; run chmod 600`);
-        return readFileSync(path, "utf8").trim();
+        const content = readFileSync(path, "utf8").trim();
+        if (content) return content; // a blank file counts as none
     }
     throw new Error(`no token for automation ${JSON.stringify(name)}: set ${key} or create ${first}`);
 }
