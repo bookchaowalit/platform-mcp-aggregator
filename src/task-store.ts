@@ -22,6 +22,8 @@ import { opsRoot } from "./roots.js";
 export const AUTOMATION_ID = "dashboard-api";
 /** May read tasks and nothing else. */
 export const READER_ID = "claude-task-reader";
+/** Where its installed token file may go; bootstrap_machine.py in the hub tries the token at the same address. */
+const READER_API_URL = "https://gateway.bookchaowalit.com/v1/empire-platform";
 
 /** Raw legacy row/table data a record was built from (SQLite test double only). */
 export const RAW: unique symbol = Symbol("task-store.raw");
@@ -724,14 +726,15 @@ export function overrideTaskStoreForTests(factory: ((automation: string) => Task
 }
 
 /**
- * A timer installs the reader's token file for the address in this machine's own client file. An address from
- * the environment or from another client file gets a token only when the environment names one for it too.
+ * A timer installs the reader's token file after trying it at READER_API_URL, so the file is for that address
+ * only. Any other one, however it was configured, needs a token of its own from the environment.
+ * Returns the address to use.
  */
-function checkReaderAddress(settings: ClientSettings, env: NodeJS.ProcessEnv): void {
-    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return;
-    if (settings.apiUrlSource === "file" && settings.path === clientConfigPath({})) return;
+function readerAddress(apiUrl: string, env: NodeJS.ProcessEnv): string {
+    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return apiUrl;
+    if (new URL(apiUrl).href.replace(/\/+$/, "") === READER_API_URL) return READER_API_URL; // href: one spelling
     throw new Error(
-        `the ${READER_ID} token file is only for the address in ${clientConfigPath({})}: `
+        `the ${READER_ID} token file is only for ${READER_API_URL}: `
         + "for another EMPIRE_TASKS_API, set EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER as well",
     );
 }
@@ -744,6 +747,6 @@ export function openTaskStore(
     if (storeOverride) return storeOverride(automation);
     const env = opts.env ?? process.env;
     const settings = clientSettings(env);
-    if (automation === READER_ID) checkReaderAddress(settings, env);
-    return new ApiTaskStore(settings.apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
+    const apiUrl = automation === READER_ID ? readerAddress(settings.apiUrl, env) : settings.apiUrl;
+    return new ApiTaskStore(apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
 }
