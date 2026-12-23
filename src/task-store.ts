@@ -728,10 +728,11 @@ export function overrideTaskStoreForTests(factory: ((automation: string) => Task
 /**
  * A timer installs the reader's token file after trying it at READER_API_URL, so the file is for that address
  * only. Any other one, however it was configured, needs a token of its own from the environment.
+ * Returns the address to use.
  */
-function checkReaderAddress(apiUrl: string, env: NodeJS.ProcessEnv): void {
-    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return;
-    if (new URL(apiUrl).href.replace(/\/+$/, "") === READER_API_URL) return; // href: one spelling of host and port
+function readerAddress(apiUrl: string, env: NodeJS.ProcessEnv): string {
+    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return apiUrl;
+    if (new URL(apiUrl).href.replace(/\/+$/, "") === READER_API_URL) return READER_API_URL; // href: one spelling
     throw new Error(
         `the ${READER_ID} token file is only for ${READER_API_URL}: `
         + "for another EMPIRE_TASKS_API, set EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER as well",
@@ -745,7 +746,7 @@ export function openTaskStore(
 ): TaskStore {
     if (storeOverride) return storeOverride(automation);
     const env = opts.env ?? process.env;
-    const { apiUrl } = clientSettings(env);
-    if (automation === READER_ID) checkReaderAddress(apiUrl, env);
+    const settings = clientSettings(env);
+    const apiUrl = automation === READER_ID ? readerAddress(settings.apiUrl, env) : settings.apiUrl;
     return new ApiTaskStore(apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
 }

@@ -104,7 +104,7 @@ test("a token folder that cannot be opened is an error, not a missing token", { 
     }
 });
 
-test("the installed reader token goes to the address it was tried at only", () => {
+test("the installed reader token goes to the address it was tried at only", async () => {
     const home = mkdtempSync(join(tmpdir(), "address-"));
     const config = join(home, ".config", "empire-platform");
     const url = "https://gateway.bookchaowalit.com/v1/empire-platform";
@@ -118,9 +118,15 @@ test("the installed reader token goes to the address it was tried at only", () =
     try {
         const open = (env: NodeJS.ProcessEnv) => openTaskStore("claude-task-reader", { env });
         const own = { EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER: "made-up-too" };
-        for (const address of [url, `${url}/`, url.replace(".com/", ".com:443/")]) {
+        for (const address of [url, `${url}/`, url.replace(".com/", ".com:443/"), `"${url} "`]) {
             clientFile(address);
-            assert.ok(open({}), address);
+            const sent: string[] = [];
+            const fetch = (async (target: unknown) => {
+                sent.push(String(target));
+                throw new Error("offline");
+            }) as never;
+            await assert.rejects(openTaskStore("claude-task-reader", { env: {}, fetch }).lookup([1]));
+            assert.ok(sent.length > 0 && sent.every((target) => target.startsWith(`${url}/v1/tasks`)), `${address}: ${sent}`);
         }
         const elsewhere = { EMPIRE_TASKS_API: "https://other.test/v1/empire-platform" };
         assert.throws(() => open(elsewhere), /token file is only for/);
