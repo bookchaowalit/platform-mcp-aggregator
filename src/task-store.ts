@@ -14,7 +14,7 @@
  * No other TypeScript file reads or writes the task tables directly. Tasks are
  * never hard-deleted; use archive(). Every method is async because the API backend is. Lives in mcp-aggregator/src so the owner CLI (ops-toolkit) and the MCP server share it.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { opsRoot } from "./roots.js";
@@ -607,13 +607,15 @@ export function automationToken(
     name: string, env: NodeJS.ProcessEnv = process.env, root: string = REPO_ROOT, home: string = homedir(),
 ): string {
     const key = "EMPIRE_AUTOMATION_TOKEN_" + name.toUpperCase().replace(/-/g, "_");
-    if (env[key]) return env[key] as string;
+    if (env[key]?.trim()) return env[key] as string;
     const first = resolve(root, ".runtime", "automation-tokens", `${name}.jwt`);
     for (const path of [first, resolve(home, ".config", "empire-platform", "tokens", `${name}.jwt`)]) {
-        if (!existsSync(path)) continue;
-        const mode = statSync(path).mode;
+        // Only a file that is not there counts as none; one that cannot be reached is an error to show.
+        const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+        if (mode === undefined) continue;
         if (mode & 0o077) throw new Error(`refusing token file ${path}: mode ${(mode & 0o777).toString(8)} is group/world accessible; run chmod 600`);
-        return readFileSync(path, "utf8").trim();
+        const content = readFileSync(path, "utf8").trim();
+        if (content) return content; // a blank file counts as none
     }
     throw new Error(`no token for automation ${JSON.stringify(name)}: set ${key} or create ${first}`);
 }
