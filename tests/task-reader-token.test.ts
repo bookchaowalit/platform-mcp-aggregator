@@ -14,6 +14,8 @@ const client = new Client({ name: "reader-client", version: "1.0.0" });
 registerTasksTools({ server });
 
 before(async () => {
+    delete process.env.EMPIRE_AUTOMATION_TOKEN_LEGACY_MCP;
+    delete process.env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER;
     overrideTaskStoreForTests((automation) => {
         if (automation === refused) throw new Error(`refusing token file for ${automation}: run chmod 600`);
         if (!available.includes(automation)) throw new Error(`no token for automation "${automation}": set it`);
@@ -66,5 +68,19 @@ test("a legacy token file that is refused says why, not that the reader is missi
         assert.match((await call("list_tasks")).text, /refusing token file for legacy-mcp/);
     } finally {
         refused = "";
+    }
+});
+
+test("a legacy token given in the environment wins over a reader file, not over a reader given there too", async () => {
+    available = ["claude-task-reader", "legacy-mcp"];
+    process.env.EMPIRE_AUTOMATION_TOKEN_LEGACY_MCP = "x";
+    try {
+        await call("list_tasks");
+        process.env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER = "x";
+        await call("list_tasks");
+        assert.deepEqual(used, ["legacy-mcp", "claude-task-reader"]);
+    } finally {
+        delete process.env.EMPIRE_AUTOMATION_TOKEN_LEGACY_MCP;
+        delete process.env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER;
     }
 });
