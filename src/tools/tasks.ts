@@ -47,10 +47,10 @@ export function registerTasksTools({
             };
             if (params.newest_first) {
                 // One API request a page. The API filters by highest priority only (exact for priority 1), so
-                // with another one, look through 200 tasks and answer with those that match, however few.
+                // with another one, look through a few times the page size and answer with those that match.
                 const limit = Math.trunc(params.limit);
-                const bounded = params.priority ? { ...filters, priority_max: params.priority } : filters;
-                const read = await store.newest(bounded, params.priority && params.priority > 1 ? 200 : limit, params.cursor);
+                const bounded = params.priority ? { ...filters, priority_max: Math.trunc(params.priority) } : filters;
+                const read = await store.newest(bounded, params.priority && params.priority > 1 ? Math.min(200, limit * 4) : limit, params.cursor);
                 const matching = read.tasks.filter((task) => !params.priority || task.priority === params.priority);
                 const page = matching.slice(0, limit);
                 const next_cursor = matching.length > page.length ? page[page.length - 1].id : read.next_cursor;

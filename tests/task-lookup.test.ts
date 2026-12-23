@@ -133,7 +133,8 @@ test("newest first with an exact priority reads one API page a call and stops at
     assert.equal(seen.length, 2);
     assert.deepEqual(seen.map(({ url }) => [url.searchParams.get("priority_max"), url.searchParams.get("limit")]), [["1", "3"], ["1", "3"]]);
     const none = await page({ priority: 5 });
-    assert.deepEqual([none.tasks, none.next_cursor], [[], 6]); // 200 looked through, 5 left
+    assert.deepEqual([none.tasks, none.next_cursor], [[], 194]); // 12 looked through for a page of 3
+    assert.deepEqual((await page({ priority: 2.5 })).tasks, []);
     const fraction = await page({ priority: undefined, limit: 2.5 });
     assert.equal(fraction.tasks.length, 2);
 });
