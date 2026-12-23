@@ -35,6 +35,8 @@ export function registerTasksTools({
             priority: z.number().min(1).max(5).optional(),
             parent_task_id: z.number().int().optional().describe("Only subtasks of this task"),
             limit: z.number().min(1).max(100).default(50),
+            newest_first: z.boolean().default(false).describe("Order by task number, newest first, and page with cursor; otherwise by priority, one page"),
+            cursor: z.number().int().min(0).optional().describe("next_cursor of the page before (newest_first only)"),
         },
         async (params) => {
             const store = await openStore();
@@ -44,12 +46,41 @@ export function registerTasksTools({
                 ...(params.parent_task_id !== undefined ? { parent: params.parent_task_id } : {}),
             });
             if (params.priority) found = found.filter((task) => task.priority === params.priority);
+            if (params.newest_first) {
+                const { cursor } = params;
+                const rest = found.filter((task) => cursor === undefined || task.id < cursor).sort((a, b) => b.id - a.id);
+                const page = rest.slice(0, params.limit);
+                const next_cursor = rest.length > page.length ? page[page.length - 1].id : null;
+                return {
+                    content: [{ type: "text", text: JSON.stringify({ total: page.length, next_cursor, tasks: page.map(legacyTaskRow) }, null, 2) }],
+                };
+            }
+            if (params.cursor !== undefined) throw new Error("cursor needs newest_first: true");
             // ORDER BY priority ASC, created_at DESC LIMIT ? (ties keep id order)
             found.sort((a, b) => a.priority - b.priority || compareValues(b.created_at, a.created_at));
             const tasks = found.slice(0, params.limit).map(legacyTaskRow);
             return {
                 content: [{ type: "text", text: JSON.stringify({ total: tasks.length, tasks }, null, 2) }],
             };
+        },
+    );
+
+    server.tool(
+        "get_tasks",
+        "Read up to 100 tasks by number (as in #721), with what each one waits for (blocked_by), why it is blocked and "
+            + "its links. A number that does not exist or is not yours is not_found. execution is unknown: task data does "
+            + "not show whether an agent is running it, or on which host.",
+        {
+            numbers: z.array(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)).min(1).max(100),
+        },
+        async ({ numbers }) => {
+            const { as_of, items } = await (await openStore()).lookup(numbers);
+            const shaped = items.map((item) => ({
+                ...item,
+                task: item.task ? legacyTaskRow(item.task) : null,
+                ...(item.outcome === "found" ? { execution: { status: "unknown", host: null } } : {}),
+            }));
+            return { content: [{ type: "text", text: JSON.stringify({ as_of, items: shaped }, null, 2) }] };
         },
     );
 

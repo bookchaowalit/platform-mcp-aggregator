@@ -162,6 +162,25 @@ export interface RoleSuggestionFilters {
     confidence?: string;
 }
 
+/** One requested number from the Tasks API's lookup; another workspace's number is not_found too. */
+export interface TaskLookupItem {
+    number: number;
+    outcome: "found" | "not_found";
+    uuid: string | null;
+    task: TaskRecord | null;
+    dependencies: Array<{ number: number; title: string; status: string; dependency_type: string; finished: boolean }>;
+    /** Unfinished tasks this one waits for. */
+    blocked_by: number[];
+    blocked_reasons: string[];
+    links: Array<{ relation: string; target_type: string; target_ref: string }>;
+    links_truncated: boolean;
+}
+
+export interface TaskLookup {
+    as_of: string;
+    items: TaskLookupItem[];
+}
+
 export interface TaskStore {
     /**
      * Runs fn while holding the per-backend lock, so a read-modify-write (or check-then-create)
@@ -170,6 +189,8 @@ export interface TaskStore {
     exclusive<T>(fn: () => Promise<T>): Promise<T>;
     /** One task by number, archived included; null when it does not exist. */
     get(number: number): Promise<TaskRecord | null>;
+    /** Up to 100 tasks by number with what each waits for, archived included, in the order asked. */
+    lookup(numbers: number[]): Promise<TaskLookup>;
     /** Returns the new task number. */
     create(fields: TaskCreateFields, opts?: { legacy?: TaskLegacy }): Promise<number>;
     /** status 'done' goes through complete(); PATCH on the API cannot set it. */
@@ -428,6 +449,19 @@ export class ApiTaskStore implements TaskStore {
             if (error instanceof TaskStoreError && error.status === 404) return null;
             throw error;
         }
+    }
+
+    async lookup(numbers: number[]): Promise<TaskLookup> {
+        const result = await this.call("/v1/tasks/lookup", numbers.map((number) => ["numbers", String(number)]));
+        return {
+            as_of: result.as_of,
+            items: (result.items as any[]).map((item) => ({
+                number: item.number, outcome: item.outcome, uuid: item.task?.id ?? null,
+                task: item.task ? this.remember(item.task) : null,
+                dependencies: item.dependencies, blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                links: item.links, links_truncated: item.links_truncated,
+            })),
+        };
     }
 
     async create(fields: TaskCreateFields, _opts: { legacy?: TaskLegacy } = {}): Promise<number> {

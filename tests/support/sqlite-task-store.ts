@@ -146,6 +146,10 @@ export class SqliteTaskStore implements TaskStore {
     }
 
     /** `legacy` may carry SQLite-only columns, including explicit created_at/updated_at (else the column defaults apply). */
+    async lookup(): Promise<never> {
+        throw new Error("lookup is served by the Tasks API only");
+    }
+
     async create(fields: TaskCreateFields, { legacy }: { legacy?: TaskLegacy } = {}): Promise<number> {
         checkFields(fields, new Set([...FIELD_KEYS, "parent_task_id"]));
         const values = { status: "todo", ...SqliteTaskStore.values(fields, legacy) };
