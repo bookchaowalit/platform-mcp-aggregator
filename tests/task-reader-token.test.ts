@@ -1,3 +1,4 @@
+import "./empty-ops-root.js";
 import assert from "node:assert/strict";
 import { after, afterEach, before, test } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -103,27 +104,33 @@ test("a token folder that cannot be opened is an error, not a missing token", { 
     }
 });
 
-test("the installed reader token goes to the address in the machine's own client file only", () => {
+test("the installed reader token goes to the address it was tried at only", () => {
     const home = mkdtempSync(join(tmpdir(), "address-"));
     const config = join(home, ".config", "empire-platform");
-    const settings = "SOLO_EMPIRE_TASKS_BACKEND=api\nEMPIRE_TASKS_API=https://tasks.test\n";
+    const url = "https://gateway.bookchaowalit.com/v1/empire-platform";
+    const clientFile = (address: string) => writeFileSync(join(config, "client.env"),
+        `SOLO_EMPIRE_TASKS_BACKEND=api\nEMPIRE_TASKS_API=${address}\n`, { mode: 0o600 });
     const before = process.env.HOME;
     mkdirSync(join(config, "tokens"), { recursive: true });
-    writeFileSync(join(config, "client.env"), settings, { mode: 0o600 });
-    writeFileSync(join(home, "other.env"), settings, { mode: 0o600 });
     writeFileSync(join(config, "tokens", "claude-task-reader.jwt"), "made-up\n", { mode: 0o600 });
     process.env.HOME = home;
     overrideTaskStoreForTests(null);
     try {
         const open = (env: NodeJS.ProcessEnv) => openTaskStore("claude-task-reader", { env });
         const own = { EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER: "made-up-too" };
-        const elsewhere = { EMPIRE_TASKS_API: "https://other.test" };
-        const otherFile = { EMPIRE_CLIENT_CONFIG: join(home, "other.env") };
-        assert.ok(open({}));
-        for (const env of [elsewhere, otherFile]) {
-            assert.throws(() => open(env), /only for the address in/);
-            assert.ok(open({ ...env, ...own }));
+        for (const address of [url, `${url}/`, url.replace(".com/", ".com:443/")]) {
+            clientFile(address);
+            assert.ok(open({}), address);
         }
+        const elsewhere = { EMPIRE_TASKS_API: "https://other.test/v1/empire-platform" };
+        assert.throws(() => open(elsewhere), /token file is only for/);
+        assert.ok(open({ ...elsewhere, ...own }));
+        for (const address of ["https://gateway.bookchaowalit.com.other.test/v1/empire-platform",
+            "https://gateway.bookchaowalit.com@other.test/v1/empire-platform", url.replace(".com/", ".com:8443/"), `${url}-2`]) {
+            clientFile(address);
+            assert.throws(() => open({}), /token file is only for/, address);
+        }
+        assert.ok(open(own));
     } finally {
         process.env.HOME = before;
         rmSync(home, { recursive: true, force: true });
