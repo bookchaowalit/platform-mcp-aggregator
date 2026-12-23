@@ -5,6 +5,8 @@ import { compareValues, legacyTaskRow, openTaskStore, type TaskRecord, type Task
 import { confirm, shown } from "../confirm.js";
 
 const AUTOMATION = "legacy-mcp";
+/** May read tasks and nothing else. Only the read tools use it, so a write tool never gets by on it. */
+const READER = "claude-task-reader";
 const CHANNEL = "mcp";
 
 type Row = Record<string, any>;
@@ -26,6 +28,20 @@ export function registerTasksTools({
         return openTaskStore(AUTOMATION, { channel: CHANNEL });
     }
 
+    /** For the tools that only read: the read-only token, or legacy-mcp's where only that one is set up. */
+    async function openReadStore(): Promise<TaskStore> {
+        try {
+            return openTaskStore(READER, { channel: CHANNEL });
+        } catch (error) {
+            if (!(error instanceof Error) || !error.message.startsWith("no token for automation")) throw error;
+            try {
+                return await openStore();
+            } catch {
+                throw error;
+            }
+        }
+    }
+
     server.tool(
         "list_tasks",
         "List all tasks from the local task management system. Supports filtering by status, project, and priority.",
@@ -39,7 +55,7 @@ export function registerTasksTools({
             cursor: z.number().int().min(0).optional().describe("next_cursor of the page before (newest_first only)"),
         },
         async (params) => {
-            const store = await openStore();
+            const store = await openReadStore();
             const filters = {
                 ...(params.status ? { status: [params.status] } : {}),
                 ...(params.project ? { project: params.project } : {}),
@@ -79,7 +95,7 @@ export function registerTasksTools({
             numbers: z.array(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)).min(1).max(100),
         },
         async ({ numbers }) => {
-            const { as_of, items } = await (await openStore()).lookup(numbers);
+            const { as_of, items } = await (await openReadStore()).lookup(numbers);
             const shaped = items.map((item) => ({
                 ...item,
                 task: item.task ? legacyTaskRow(item.task) : null,
@@ -243,7 +259,7 @@ export function registerTasksTools({
         "Show task sync status — personal sources (Todoist/Jira/Notion), sync state, and project. Employer work is external.",
         {},
         async () => {
-            const store = await openStore();
+            const store = await openReadStore();
             const rows = (await store.list()).map(legacyTaskRow);
             const total = { c: rows.length };
             const byStatus = groupCount(rows, "status");

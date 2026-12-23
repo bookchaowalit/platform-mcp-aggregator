@@ -6,7 +6,7 @@ Transport: JSON-RPC over stdio (`StdioServerTransport`). 40 tools:
 
 | Module | Tools | Backend |
 |---|---|---|
-| `tools/tasks.ts` | `list_tasks`, `get_tasks`, `create_task`, `update_task`, `complete_task`, `delete_task`, `task_sync_status` | Tasks API, token `legacy-mcp`, channel `mcp` |
+| `tools/tasks.ts` | `list_tasks`, `get_tasks`, `create_task`, `update_task`, `complete_task`, `delete_task`, `task_sync_status` | Tasks API, token `legacy-mcp` (the read tools `list_tasks`, `get_tasks`, `task_sync_status`: `claude-task-reader`, read only), channel `mcp` |
 | `tools/customization.ts` | `list_task_types` | Tasks API, token `dashboard-api`, channel `mcp` |
 | `tools/goals.ts` | `get_goals`, `add_goal`, `update_goal` | goals cell |
 | `tools/skills.ts` | `get_skills`, `get_skill`, `add_skill`, `update_skill_progress` | roles-skills cell |
