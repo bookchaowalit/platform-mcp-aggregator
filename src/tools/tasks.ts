@@ -31,20 +31,16 @@ export function registerTasksTools({
         return openTaskStore(AUTOMATION, { channel: CHANNEL });
     }
 
-    /** For the tools that only read: the read-only token, or legacy-mcp's where only that one is set up. */
+    /**
+     * For the tools that only read: where legacy-mcp has no token, the read-only one. Never the reader beside a
+     * legacy-mcp token: reads and writes must not go to different workspaces.
+     */
     async function openReadStore(): Promise<TaskStore> {
-        // A legacy-mcp token given in the environment was chosen for this process: a reader file on the
-        // machine (maybe of another workspace) must not send the reads somewhere else than the writes.
-        if (process.env.EMPIRE_AUTOMATION_TOKEN_LEGACY_MCP && !process.env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER) return openStore();
         try {
-            return openTaskStore(READER, { channel: CHANNEL });
+            return await openStore();
         } catch (error) {
             if (!tokenMissing(error)) throw error;
-            try {
-                return await openStore();
-            } catch (legacy) {
-                throw tokenMissing(legacy) ? error : legacy;
-            }
+            return openTaskStore(READER, { channel: CHANNEL });
         }
     }
 
