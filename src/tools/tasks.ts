@@ -9,6 +9,9 @@ const AUTOMATION = "legacy-mcp";
 const READER = "claude-task-reader";
 const CHANNEL = "mcp";
 
+const tokenMissing = (error: unknown): boolean =>
+    error instanceof Error && error.message.startsWith("no token for automation");
+
 type Row = Record<string, any>;
 
 /** SQL GROUP BY over rows already in memory: [{<key>: value, c: count}] ordered by key (NULL first). */
@@ -33,11 +36,11 @@ export function registerTasksTools({
         try {
             return openTaskStore(READER, { channel: CHANNEL });
         } catch (error) {
-            if (!(error instanceof Error) || !error.message.startsWith("no token for automation")) throw error;
+            if (!tokenMissing(error)) throw error;
             try {
                 return await openStore();
-            } catch {
-                throw error;
+            } catch (legacy) {
+                throw tokenMissing(legacy) ? error : legacy;
             }
         }
     }

@@ -8,12 +8,14 @@ import { registerTasksTools } from "../src/tools/tasks.js";
 
 let available: string[] = [];
 let used: string[] = [];
+let refused = "";
 const server = new McpServer({ name: "reader-fixture", version: "1.0.0" });
 const client = new Client({ name: "reader-client", version: "1.0.0" });
 registerTasksTools({ server });
 
 before(async () => {
     overrideTaskStoreForTests((automation) => {
+        if (automation === refused) throw new Error(`refusing token file for ${automation}: run chmod 600`);
         if (!available.includes(automation)) throw new Error(`no token for automation "${automation}": set it`);
         used.push(automation);
         return { list: async () => [], lookup: async () => ({ as_of: "", items: [] }) } as unknown as TaskStore;
@@ -55,4 +57,14 @@ test("where only legacy-mcp is set up, reads still work; with neither, the error
     assert.deepEqual(used, ["legacy-mcp"]);
     available = [];
     assert.match((await call("list_tasks")).text, /no token for automation "claude-task-reader"/);
+});
+
+test("a legacy token file that is refused says why, not that the reader is missing", async () => {
+    available = [];
+    refused = "legacy-mcp";
+    try {
+        assert.match((await call("list_tasks")).text, /refusing token file for legacy-mcp/);
+    } finally {
+        refused = "";
+    }
 });
