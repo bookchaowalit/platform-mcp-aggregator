@@ -9,11 +9,12 @@ import { registerTasksTools } from "../src/tools/tasks.js";
 const TOTAL = 205;
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const task = (n: number) => ({
-    id: uuid(n), number: n, title: `Task ${n}`, status: "todo", priority: 3, tags: [], reminder_sent: false,
+    id: uuid(n), number: n, title: `Task ${n}`, status: "todo", priority: n % 50 === 0 ? 1 : 3, tags: [], reminder_sent: false,
     is_recurring_instance: false, progress_percent: 0, actual_minutes: 0,
     created_at: "2026-12-22T00:00:00Z", updated_at: "2026-12-22T00:00:00Z",
 });
 const seen: Array<{ method: string; url: URL }> = [];
+let oldApi = false;
 let refusal: { status: number; reason: string } | null = null;
 
 const api: FetchLike = async (address, init) => {
@@ -33,8 +34,14 @@ const api: FetchLike = async (address, init) => {
     }
     const from = Number(url.searchParams.get("after") ?? 0);
     const size = Number(url.searchParams.get("limit"));
+    assert.ok(size <= 200, "the API refuses larger pages");
     const all = Array.from({ length: TOTAL }, (_, i) => task(i + 1)).filter((t) => t.number > from);
-    return answer(200, { items: all.slice(0, size) });
+    if (oldApi) return answer(200, { items: all.slice(0, size) });
+    if (url.searchParams.get("order") === "-number") all.reverse();
+    const before = Number(url.searchParams.get("before") ?? Infinity);
+    const rest = all.filter((t) => t.number < before);
+    const items = rest.slice(0, size);
+    return answer(200, { items, next_cursor: rest.length > size ? items[size - 1].number : null });
 };
 
 const server = new McpServer({ name: "lookup-fixture", version: "1.0.0" });
@@ -99,6 +106,7 @@ test("a refusal by the API reaches the caller as an error, not as missing tasks"
 test("list_tasks walks past 200 tasks newest first, and keeps its default answer", async () => {
     const walked: number[] = [];
     let cursor: number | null = null;
+    seen.length = 0;
     do {
         const { text } = await tool("list_tasks", { newest_first: true, limit: 100, ...(cursor === null ? {} : { cursor }) });
         const page = JSON.parse(text);
@@ -106,8 +114,30 @@ test("list_tasks walks past 200 tasks newest first, and keeps its default answer
         cursor = page.next_cursor;
     } while (cursor !== null);
     assert.deepEqual(walked, Array.from({ length: TOTAL }, (_, i) => TOTAL - i));
+    assert.equal(seen.length, 3); // one request a page
 
     const plain = JSON.parse((await tool("list_tasks", {})).text);
     assert.deepEqual([Object.keys(plain), plain.total], [["total", "tasks"], 50]);
     assert.equal((await tool("list_tasks", { cursor: 5 })).error, true);
+});
+
+test("newest first with an exact priority fills each page and stops at the end", async () => {
+    const page = async (args: Record<string, unknown>) =>
+        JSON.parse((await tool("list_tasks", { newest_first: true, priority: 1, limit: 3, ...args })).text);
+    const first = await page({});
+    assert.deepEqual([first.tasks.map((t: { id: number }) => t.id), first.next_cursor], [[200, 150, 100], 100]);
+    const last = await page({ cursor: first.next_cursor });
+    assert.deepEqual([last.tasks.map((t: { id: number }) => t.id), last.next_cursor], [[50], null]);
+});
+
+test("an API without newest-first pages gives an error, not the oldest tasks", async () => {
+    oldApi = true;
+    try {
+        const { error, text } = await tool("list_tasks", { newest_first: true });
+        assert.equal(error, true);
+        assert.match(text, /does not support newest-first/);
+        assert.equal((await tool("list_tasks", {})).error, false);
+    } finally {
+        oldApi = false;
+    }
 });

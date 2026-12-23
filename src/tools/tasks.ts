@@ -40,22 +40,30 @@ export function registerTasksTools({
         },
         async (params) => {
             const store = await openStore();
-            let found = await store.list({
+            const filters = {
                 ...(params.status ? { status: [params.status] } : {}),
                 ...(params.project ? { project: params.project } : {}),
                 ...(params.parent_task_id !== undefined ? { parent: params.parent_task_id } : {}),
-            });
-            if (params.priority) found = found.filter((task) => task.priority === params.priority);
+            };
             if (params.newest_first) {
-                const { cursor } = params;
-                const rest = found.filter((task) => cursor === undefined || task.id < cursor).sort((a, b) => b.id - a.id);
-                const page = rest.slice(0, params.limit);
-                const next_cursor = rest.length > page.length ? page[page.length - 1].id : null;
+                // The API has no exact-priority filter, so with one, read on until the page is full.
+                const matching: TaskRecord[] = [];
+                let before = params.cursor;
+                for (;;) {
+                    const read = await store.newest(filters, params.priority ? 200 : params.limit + 1, before);
+                    matching.push(...read.tasks.filter((task) => !params.priority || task.priority === params.priority));
+                    if (matching.length > params.limit || read.next_cursor === null) break;
+                    before = read.next_cursor;
+                }
+                const page = matching.slice(0, params.limit);
+                const next_cursor = matching.length > page.length ? page[page.length - 1].id : null;
                 return {
                     content: [{ type: "text", text: JSON.stringify({ total: page.length, next_cursor, tasks: page.map(legacyTaskRow) }, null, 2) }],
                 };
             }
             if (params.cursor !== undefined) throw new Error("cursor needs newest_first: true");
+            let found = await store.list(filters);
+            if (params.priority) found = found.filter((task) => task.priority === params.priority);
             // ORDER BY priority ASC, created_at DESC LIMIT ? (ties keep id order)
             found.sort((a, b) => a.priority - b.priority || compareValues(b.created_at, a.created_at));
             const tasks = found.slice(0, params.limit).map(legacyTaskRow);

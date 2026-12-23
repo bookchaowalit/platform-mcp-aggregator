@@ -181,6 +181,12 @@ export interface TaskLookup {
     items: TaskLookupItem[];
 }
 
+export interface TaskPage {
+    tasks: TaskRecord[];
+    /** Pass as before for the next page; null at the end. */
+    next_cursor: number | null;
+}
+
 export interface TaskStore {
     /**
      * Runs fn while holding the per-backend lock, so a read-modify-write (or check-then-create)
@@ -191,6 +197,8 @@ export interface TaskStore {
     get(number: number): Promise<TaskRecord | null>;
     /** Up to 100 tasks by number with what each waits for, archived included, in the order asked. */
     lookup(numbers: number[]): Promise<TaskLookup>;
+    /** One page (at most 200), highest task number first, of tasks numbered below before. */
+    newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage>;
     /** Returns the new task number. */
     create(fields: TaskCreateFields, opts?: { legacy?: TaskLegacy }): Promise<number>;
     /** status 'done' goes through complete(); PATCH on the API cannot set it. */
@@ -544,6 +552,15 @@ export class ApiTaskStore implements TaskStore {
     async list(filters: TaskFilters = {}): Promise<TaskRecord[]> {
         const items = await this.pages("/v1/tasks", ApiTaskStore.params(filters), true, 200);
         return items.map((task) => this.remember(task));
+    }
+
+    async newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage> {
+        const params = [...ApiTaskStore.params(filters), ["order", "-number"], ["limit", String(limit)]] as Array<[string, string]>;
+        if (before !== undefined) params.push(["before", String(before)]);
+        const page = await this.call("/v1/tasks", params);
+        // An older API ignores order and before, and would answer with the oldest tasks.
+        if (page.next_cursor === undefined) throw new Error("the Tasks API does not support newest-first pages yet");
+        return { tasks: (page.items as any[]).map((task) => this.remember(task)), next_cursor: page.next_cursor };
     }
 
     async stats(groupBy: GroupBy | null = null, filters: TaskFilters = {}): Promise<TaskStats> {

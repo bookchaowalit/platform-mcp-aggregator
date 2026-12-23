@@ -146,6 +146,10 @@ export class SqliteTaskStore implements TaskStore {
     }
 
     /** `legacy` may carry SQLite-only columns, including explicit created_at/updated_at (else the column defaults apply). */
+    async newest(): Promise<never> {
+        throw new Error("newest is served by the Tasks API only");
+    }
+
     async lookup(): Promise<never> {
         throw new Error("lookup is served by the Tasks API only");
     }
