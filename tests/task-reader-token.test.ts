@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { automationToken, overrideTaskStoreForTests, type TaskStore } from "../src/task-store.js";
+import { automationToken, openTaskStore, overrideTaskStoreForTests, type TaskStore } from "../src/task-store.js";
 import { registerTasksTools } from "../src/tools/tasks.js";
 
 let available: string[] = [];
@@ -100,5 +100,32 @@ test("a token folder that cannot be opened is an error, not a missing token", { 
     } finally {
         chmodSync(local, 0o700);
         rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("the installed reader token goes to the address in the machine's own client file only", () => {
+    const home = mkdtempSync(join(tmpdir(), "address-"));
+    const config = join(home, ".config", "empire-platform");
+    const settings = "SOLO_EMPIRE_TASKS_BACKEND=api\nEMPIRE_TASKS_API=https://tasks.test\n";
+    const before = process.env.HOME;
+    mkdirSync(join(config, "tokens"), { recursive: true });
+    writeFileSync(join(config, "client.env"), settings, { mode: 0o600 });
+    writeFileSync(join(home, "other.env"), settings, { mode: 0o600 });
+    writeFileSync(join(config, "tokens", "claude-task-reader.jwt"), "made-up\n", { mode: 0o600 });
+    process.env.HOME = home;
+    overrideTaskStoreForTests(null);
+    try {
+        const open = (env: NodeJS.ProcessEnv) => openTaskStore("claude-task-reader", { env });
+        const own = { EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER: "made-up-too" };
+        const elsewhere = { EMPIRE_TASKS_API: "https://other.test" };
+        const otherFile = { EMPIRE_CLIENT_CONFIG: join(home, "other.env") };
+        assert.ok(open({}));
+        for (const env of [elsewhere, otherFile]) {
+            assert.throws(() => open(env), /only for the address in/);
+            assert.ok(open({ ...env, ...own }));
+        }
+    } finally {
+        process.env.HOME = before;
+        rmSync(home, { recursive: true, force: true });
     }
 });

@@ -20,6 +20,8 @@ import { resolve } from "node:path";
 import { opsRoot } from "./roots.js";
 
 export const AUTOMATION_ID = "dashboard-api";
+/** May read tasks and nothing else. */
+export const READER_ID = "claude-task-reader";
 
 /** Raw legacy row/table data a record was built from (SQLite test double only). */
 export const RAW: unique symbol = Symbol("task-store.raw");
@@ -721,6 +723,19 @@ export function overrideTaskStoreForTests(factory: ((automation: string) => Task
     storeOverride = factory;
 }
 
+/**
+ * A timer installs the reader's token file for the address in this machine's own client file. An address from
+ * the environment or from another client file gets a token only when the environment names one for it too.
+ */
+function checkReaderAddress(settings: ClientSettings, env: NodeJS.ProcessEnv): void {
+    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return;
+    if (settings.apiUrlSource === "file" && settings.path === clientConfigPath({})) return;
+    throw new Error(
+        `the ${READER_ID} token file is only for the address in ${clientConfigPath({})}: `
+        + "for another EMPIRE_TASKS_API, set EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER as well",
+    );
+}
+
 /** Always the Tasks API store. */
 export function openTaskStore(
     automation: string = AUTOMATION_ID,
@@ -728,6 +743,7 @@ export function openTaskStore(
 ): TaskStore {
     if (storeOverride) return storeOverride(automation);
     const env = opts.env ?? process.env;
-    const { apiUrl } = clientSettings(env);
-    return new ApiTaskStore(apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
+    const settings = clientSettings(env);
+    if (automation === READER_ID) checkReaderAddress(settings, env);
+    return new ApiTaskStore(settings.apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
 }
