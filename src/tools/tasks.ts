@@ -1,12 +1,10 @@
 import { z } from "zod";
 import type { ToolContext } from "../tool-context.js";
 import { sqliteNow, taskStatusSchema, updateTask } from "../task-state.js";
-import { compareValues, legacyTaskRow, openTaskStore, type TaskRecord, type TaskStore } from "../task-store.js";
+import { compareValues, legacyTaskRow, openTaskStore, READER_ID, type TaskRecord, type TaskStore } from "../task-store.js";
 import { confirm, shown } from "../confirm.js";
 
 const AUTOMATION = "legacy-mcp";
-/** May read tasks and nothing else. Only the read tools use it, so a write tool never gets by on it. */
-const READER = "claude-task-reader";
 const CHANNEL = "mcp";
 
 const tokenMissing = (error: unknown): boolean =>
@@ -33,14 +31,14 @@ export function registerTasksTools({
 
     /**
      * For the tools that only read: where legacy-mcp has no token, the read-only one. Never the reader beside a
-     * legacy-mcp token: reads and writes must not go to different workspaces.
+     * legacy-mcp token: reads and writes must not go to different workspaces. Write tools never use the reader.
      */
     async function openReadStore(): Promise<TaskStore> {
         try {
             return await openStore();
         } catch (error) {
             if (!tokenMissing(error)) throw error;
-            return openTaskStore(READER, { channel: CHANNEL });
+            return openTaskStore(READER_ID, { channel: CHANNEL });
         }
     }
 
