@@ -25,11 +25,11 @@ const api: FetchLike = async (address, init) => {
     if (url.pathname === "/v1/tasks/lookup") {
         const items = url.searchParams.getAll("numbers").map(Number).map((number) => (number <= TOTAL
             ? {
-                number, outcome: "found", task: task(number), links: [], links_truncated: false,
+                number, outcome: "found", task: task(number), links: [], links_truncated: false, dependencies_truncated: false,
                 dependencies: [{ number: 1, title: "Task 1", status: "todo", dependency_type: "finish_to_start", finished: false }],
                 blocked_by: [1], blocked_reasons: ["waiting_on_dependencies"],
             }
-            : { number, outcome: "not_found", task: null, links: [], links_truncated: false, dependencies: [], blocked_by: [], blocked_reasons: [] }));
+            : { number, outcome: "not_found", task: null, links: [], links_truncated: false, dependencies_truncated: false, dependencies: [], blocked_by: [], blocked_reasons: [] }));
         return answer(200, { as_of: "2026-12-23T04:00:00Z", items });
     }
     const from = Number(url.searchParams.get("after") ?? 0);
@@ -111,6 +111,7 @@ test("list_tasks walks past 200 tasks newest first, and keeps its default answer
         const { text } = await tool("list_tasks", { newest_first: true, limit: 100, ...(cursor === null ? {} : { cursor }) });
         const page = JSON.parse(text);
         walked.push(...page.tasks.map((t: { id: number }) => t.id));
+        assert.ok(page.next_cursor === null || cursor === null || page.next_cursor < cursor, "the cursor must move");
         cursor = page.next_cursor;
     } while (cursor !== null);
     assert.deepEqual(walked, Array.from({ length: TOTAL }, (_, i) => TOTAL - i));
@@ -121,13 +122,19 @@ test("list_tasks walks past 200 tasks newest first, and keeps its default answer
     assert.equal((await tool("list_tasks", { cursor: 5 })).error, true);
 });
 
-test("newest first with an exact priority fills each page and stops at the end", async () => {
+test("newest first with an exact priority reads one API page a call and stops at the end", async () => {
+    seen.length = 0;
     const page = async (args: Record<string, unknown>) =>
         JSON.parse((await tool("list_tasks", { newest_first: true, priority: 1, limit: 3, ...args })).text);
     const first = await page({});
     assert.deepEqual([first.tasks.map((t: { id: number }) => t.id), first.next_cursor], [[200, 150, 100], 100]);
     const last = await page({ cursor: first.next_cursor });
     assert.deepEqual([last.tasks.map((t: { id: number }) => t.id), last.next_cursor], [[50], null]);
+    assert.equal(seen.length, 2);
+    const none = await page({ priority: 5 });
+    assert.deepEqual([none.tasks, none.next_cursor], [[], 6]); // 200 looked through, 5 left
+    const fraction = await page({ priority: undefined, limit: 2.5 });
+    assert.equal(fraction.tasks.length, 2);
 });
 
 test("an API without newest-first pages gives an error, not the oldest tasks", async () => {

@@ -35,7 +35,7 @@ export function registerTasksTools({
             priority: z.number().min(1).max(5).optional(),
             parent_task_id: z.number().int().optional().describe("Only subtasks of this task"),
             limit: z.number().min(1).max(100).default(50),
-            newest_first: z.boolean().default(false).describe("Order by task number, newest first, and page with cursor; otherwise by priority, one page"),
+            newest_first: z.boolean().default(false).describe("Order by task number, newest first, and page with cursor until next_cursor is null (with priority, a page can be short); otherwise by priority, one page"),
             cursor: z.number().int().min(0).optional().describe("next_cursor of the page before (newest_first only)"),
         },
         async (params) => {
@@ -46,17 +46,13 @@ export function registerTasksTools({
                 ...(params.parent_task_id !== undefined ? { parent: params.parent_task_id } : {}),
             };
             if (params.newest_first) {
-                // The API has no exact-priority filter, so with one, read on until the page is full.
-                const matching: TaskRecord[] = [];
-                let before = params.cursor;
-                for (;;) {
-                    const read = await store.newest(filters, params.priority ? 200 : params.limit + 1, before);
-                    matching.push(...read.tasks.filter((task) => !params.priority || task.priority === params.priority));
-                    if (matching.length > params.limit || read.next_cursor === null) break;
-                    before = read.next_cursor;
-                }
-                const page = matching.slice(0, params.limit);
-                const next_cursor = matching.length > page.length ? page[page.length - 1].id : null;
+                // One API request a page. The API has no exact-priority filter, so with one, look through
+                // 200 tasks and answer with those that match, however few.
+                const limit = Math.trunc(params.limit);
+                const read = await store.newest(filters, params.priority ? 200 : limit, params.cursor);
+                const matching = read.tasks.filter((task) => !params.priority || task.priority === params.priority);
+                const page = matching.slice(0, limit);
+                const next_cursor = matching.length > page.length ? page[page.length - 1].id : read.next_cursor;
                 return {
                     content: [{ type: "text", text: JSON.stringify({ total: page.length, next_cursor, tasks: page.map(legacyTaskRow) }, null, 2) }],
                 };

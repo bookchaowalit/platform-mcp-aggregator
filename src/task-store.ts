@@ -169,6 +169,8 @@ export interface TaskLookupItem {
     uuid: string | null;
     task: TaskRecord | null;
     dependencies: Array<{ number: number; title: string; status: string; dependency_type: string; finished: boolean }>;
+    /** More exist than are listed. */
+    dependencies_truncated: boolean;
     /** Unfinished tasks this one waits for. */
     blocked_by: number[];
     blocked_reasons: string[];
@@ -466,7 +468,7 @@ export class ApiTaskStore implements TaskStore {
             items: (result.items as any[]).map((item) => ({
                 number: item.number, outcome: item.outcome, uuid: item.task?.id ?? null,
                 task: item.task ? this.remember(item.task) : null,
-                dependencies: item.dependencies, blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                dependencies: item.dependencies, dependencies_truncated: item.dependencies_truncated, blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
                 links: item.links, links_truncated: item.links_truncated,
             })),
         };
