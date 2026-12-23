@@ -162,6 +162,33 @@ export interface RoleSuggestionFilters {
     confidence?: string;
 }
 
+/** One requested number from the Tasks API's lookup; another workspace's number is not_found too. */
+export interface TaskLookupItem {
+    number: number;
+    outcome: "found" | "not_found";
+    uuid: string | null;
+    task: TaskRecord | null;
+    dependencies: Array<{ number: number; title: string; status: string; dependency_type: string; finished: boolean }>;
+    /** More exist than are listed. */
+    dependencies_truncated: boolean;
+    /** Unfinished tasks this one waits for. */
+    blocked_by: number[];
+    blocked_reasons: string[];
+    links: Array<{ relation: string; target_type: string; target_ref: string }>;
+    links_truncated: boolean;
+}
+
+export interface TaskLookup {
+    as_of: string;
+    items: TaskLookupItem[];
+}
+
+export interface TaskPage {
+    tasks: TaskRecord[];
+    /** Pass as before for the next page; null at the end. */
+    next_cursor: number | null;
+}
+
 export interface TaskStore {
     /**
      * Runs fn while holding the per-backend lock, so a read-modify-write (or check-then-create)
@@ -170,6 +197,10 @@ export interface TaskStore {
     exclusive<T>(fn: () => Promise<T>): Promise<T>;
     /** One task by number, archived included; null when it does not exist. */
     get(number: number): Promise<TaskRecord | null>;
+    /** Up to 100 tasks by number with what each waits for, archived included, in the order asked. */
+    lookup(numbers: number[]): Promise<TaskLookup>;
+    /** One page (at most 200), highest task number first, of tasks numbered below before. */
+    newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage>;
     /** Returns the new task number. */
     create(fields: TaskCreateFields, opts?: { legacy?: TaskLegacy }): Promise<number>;
     /** status 'done' goes through complete(); PATCH on the API cannot set it. */
@@ -430,6 +461,19 @@ export class ApiTaskStore implements TaskStore {
         }
     }
 
+    async lookup(numbers: number[]): Promise<TaskLookup> {
+        const result = await this.call("/v1/tasks/lookup", numbers.map((number) => ["numbers", String(number)]));
+        return {
+            as_of: result.as_of,
+            items: (result.items as any[]).map((item) => ({
+                number: item.number, outcome: item.outcome, uuid: item.task?.id ?? null,
+                task: item.task ? this.remember(item.task) : null,
+                dependencies: item.dependencies, dependencies_truncated: item.dependencies_truncated, blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                links: item.links, links_truncated: item.links_truncated,
+            })),
+        };
+    }
+
     async create(fields: TaskCreateFields, _opts: { legacy?: TaskLegacy } = {}): Promise<number> {
         const body = await this.body(fields);
         const status = body.status;
@@ -510,6 +554,15 @@ export class ApiTaskStore implements TaskStore {
     async list(filters: TaskFilters = {}): Promise<TaskRecord[]> {
         const items = await this.pages("/v1/tasks", ApiTaskStore.params(filters), true, 200);
         return items.map((task) => this.remember(task));
+    }
+
+    async newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage> {
+        const params = [...ApiTaskStore.params(filters), ["order", "-number"], ["limit", String(limit)]] as Array<[string, string]>;
+        if (before !== undefined) params.push(["before", String(before)]);
+        const page = await this.call("/v1/tasks", params);
+        // An older API ignores order and before, and would answer with the oldest tasks.
+        if (page.next_cursor === undefined) throw new Error("the Tasks API does not support newest-first pages yet");
+        return { tasks: (page.items as any[]).map((task) => this.remember(task)), next_cursor: page.next_cursor };
     }
 
     async stats(groupBy: GroupBy | null = null, filters: TaskFilters = {}): Promise<TaskStats> {
