@@ -35,7 +35,7 @@ const api: FetchLike = async (address, init) => {
     const from = Number(url.searchParams.get("after") ?? 0);
     const size = Number(url.searchParams.get("limit"));
     assert.ok(size <= 200, "the API refuses larger pages");
-    const all = Array.from({ length: TOTAL }, (_, i) => task(i + 1)).filter((t) => t.number > from);
+    const all = Array.from({ length: TOTAL }, (_, i) => task(i + 1)).filter((t) => t.number > from && t.priority <= Number(url.searchParams.get("priority_max") ?? 5));
     if (oldApi) return answer(200, { items: all.slice(0, size) });
     if (url.searchParams.get("order") === "-number") all.reverse();
     const before = Number(url.searchParams.get("before") ?? Infinity);
@@ -131,6 +131,7 @@ test("newest first with an exact priority reads one API page a call and stops at
     const last = await page({ cursor: first.next_cursor });
     assert.deepEqual([last.tasks.map((t: { id: number }) => t.id), last.next_cursor], [[50], null]);
     assert.equal(seen.length, 2);
+    assert.deepEqual(seen.map(({ url }) => [url.searchParams.get("priority_max"), url.searchParams.get("limit")]), [["1", "3"], ["1", "3"]]);
     const none = await page({ priority: 5 });
     assert.deepEqual([none.tasks, none.next_cursor], [[], 6]); // 200 looked through, 5 left
     const fraction = await page({ priority: undefined, limit: 2.5 });
