@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type { ToolContext } from "../tool-context.js";
 import { sqliteNow, taskStatusSchema, updateTask } from "../task-state.js";
-import { compareValues, legacyTaskRow, openTaskStore, type TaskRecord, type TaskStore } from "../task-store.js";
+import { compareValues, legacyTaskRow, openTaskStore, READER_ID, type TaskRecord, type TaskStore } from "../task-store.js";
 import { confirm, shown } from "../confirm.js";
 
 const AUTOMATION = "legacy-mcp";
 const CHANNEL = "mcp";
+
+const tokenMissing = (error: unknown): boolean =>
+    error instanceof Error && error.message.startsWith("no token for automation");
 
 type Row = Record<string, any>;
 
@@ -26,6 +29,19 @@ export function registerTasksTools({
         return openTaskStore(AUTOMATION, { channel: CHANNEL });
     }
 
+    /**
+     * For the tools that only read: where legacy-mcp has no token, the read-only one. Never the reader beside a
+     * legacy-mcp token: reads and writes must not go to different workspaces. Write tools never use the reader.
+     */
+    async function openReadStore(): Promise<TaskStore> {
+        try {
+            return await openStore();
+        } catch (error) {
+            if (!tokenMissing(error)) throw error;
+            return openTaskStore(READER_ID, { channel: CHANNEL });
+        }
+    }
+
     server.tool(
         "list_tasks",
         "List all tasks from the local task management system. Supports filtering by status, project, and priority.",
@@ -35,14 +51,31 @@ export function registerTasksTools({
             priority: z.number().min(1).max(5).optional(),
             parent_task_id: z.number().int().optional().describe("Only subtasks of this task"),
             limit: z.number().min(1).max(100).default(50),
+            newest_first: z.boolean().default(false).describe("Order by task number, newest first, and page with cursor until next_cursor is null (with priority, a page can be short); otherwise by priority, one page"),
+            cursor: z.number().int().min(0).optional().describe("next_cursor of the page before (newest_first only)"),
         },
         async (params) => {
-            const store = await openStore();
-            let found = await store.list({
+            const store = await openReadStore();
+            const filters = {
                 ...(params.status ? { status: [params.status] } : {}),
                 ...(params.project ? { project: params.project } : {}),
                 ...(params.parent_task_id !== undefined ? { parent: params.parent_task_id } : {}),
-            });
+            };
+            if (params.newest_first) {
+                // One API request a page. The API filters by highest priority only (exact for priority 1), so
+                // with another one, look through a few times the page size and answer with those that match.
+                const limit = Math.trunc(params.limit);
+                const bounded = params.priority ? { ...filters, priority_max: Math.trunc(params.priority) } : filters;
+                const read = await store.newest(bounded, params.priority && params.priority > 1 ? Math.min(200, limit * 4) : limit, params.cursor);
+                const matching = read.tasks.filter((task) => !params.priority || task.priority === params.priority);
+                const page = matching.slice(0, limit);
+                const next_cursor = matching.length > page.length ? page[page.length - 1].id : read.next_cursor;
+                return {
+                    content: [{ type: "text", text: JSON.stringify({ total: page.length, next_cursor, tasks: page.map(legacyTaskRow) }, null, 2) }],
+                };
+            }
+            if (params.cursor !== undefined) throw new Error("cursor needs newest_first: true");
+            let found = await store.list(filters);
             if (params.priority) found = found.filter((task) => task.priority === params.priority);
             // ORDER BY priority ASC, created_at DESC LIMIT ? (ties keep id order)
             found.sort((a, b) => a.priority - b.priority || compareValues(b.created_at, a.created_at));
@@ -50,6 +83,25 @@ export function registerTasksTools({
             return {
                 content: [{ type: "text", text: JSON.stringify({ total: tasks.length, tasks }, null, 2) }],
             };
+        },
+    );
+
+    server.tool(
+        "get_tasks",
+        "Read up to 100 tasks by number (as in #721), with what each one waits for (blocked_by), why it is blocked and "
+            + "its links. A number that does not exist or is not yours is not_found. execution is unknown: task data does "
+            + "not show whether an agent is running it, or on which host.",
+        {
+            numbers: z.array(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)).min(1).max(100),
+        },
+        async ({ numbers }) => {
+            const { as_of, items } = await (await openReadStore()).lookup(numbers);
+            const shaped = items.map((item) => ({
+                ...item,
+                task: item.task ? legacyTaskRow(item.task) : null,
+                ...(item.outcome === "found" ? { execution: { status: "unknown", host: null } } : {}),
+            }));
+            return { content: [{ type: "text", text: JSON.stringify({ as_of, items: shaped }, null, 2) }] };
         },
     );
 
@@ -207,7 +259,7 @@ export function registerTasksTools({
         "Show task sync status — personal sources (Todoist/Jira/Notion), sync state, and project. Employer work is external.",
         {},
         async () => {
-            const store = await openStore();
+            const store = await openReadStore();
             const rows = (await store.list()).map(legacyTaskRow);
             const total = { c: rows.length };
             const byStatus = groupCount(rows, "status");

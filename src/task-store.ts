@@ -14,12 +14,16 @@
  * No other TypeScript file reads or writes the task tables directly. Tasks are
  * never hard-deleted; use archive(). Every method is async because the API backend is. Lives in mcp-aggregator/src so the owner CLI (ops-toolkit) and the MCP server share it.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { opsRoot } from "./roots.js";
 
 export const AUTOMATION_ID = "dashboard-api";
+/** May read tasks and nothing else. */
+export const READER_ID = "claude-task-reader";
+/** Where its installed token file may go; bootstrap_machine.py in the hub tries the token at the same address. */
+const READER_API_URL = "https://gateway.bookchaowalit.com/v1/empire-platform";
 
 /** Raw legacy row/table data a record was built from (SQLite test double only). */
 export const RAW: unique symbol = Symbol("task-store.raw");
@@ -162,6 +166,33 @@ export interface RoleSuggestionFilters {
     confidence?: string;
 }
 
+/** One requested number from the Tasks API's lookup; another workspace's number is not_found too. */
+export interface TaskLookupItem {
+    number: number;
+    outcome: "found" | "not_found";
+    uuid: string | null;
+    task: TaskRecord | null;
+    dependencies: Array<{ number: number; title: string; status: string; dependency_type: string; finished: boolean }>;
+    /** More exist than are listed. */
+    dependencies_truncated: boolean;
+    /** Unfinished tasks this one waits for. */
+    blocked_by: number[];
+    blocked_reasons: string[];
+    links: Array<{ relation: string; target_type: string; target_ref: string }>;
+    links_truncated: boolean;
+}
+
+export interface TaskLookup {
+    as_of: string;
+    items: TaskLookupItem[];
+}
+
+export interface TaskPage {
+    tasks: TaskRecord[];
+    /** Pass as before for the next page; null at the end. */
+    next_cursor: number | null;
+}
+
 export interface TaskStore {
     /**
      * Runs fn while holding the per-backend lock, so a read-modify-write (or check-then-create)
@@ -170,6 +201,10 @@ export interface TaskStore {
     exclusive<T>(fn: () => Promise<T>): Promise<T>;
     /** One task by number, archived included; null when it does not exist. */
     get(number: number): Promise<TaskRecord | null>;
+    /** Up to 100 tasks by number with what each waits for, archived included, in the order asked. */
+    lookup(numbers: number[]): Promise<TaskLookup>;
+    /** One page (at most 200), highest task number first, of tasks numbered below before. */
+    newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage>;
     /** Returns the new task number. */
     create(fields: TaskCreateFields, opts?: { legacy?: TaskLegacy }): Promise<number>;
     /** status 'done' goes through complete(); PATCH on the API cannot set it. */
@@ -430,6 +465,19 @@ export class ApiTaskStore implements TaskStore {
         }
     }
 
+    async lookup(numbers: number[]): Promise<TaskLookup> {
+        const result = await this.call("/v1/tasks/lookup", numbers.map((number) => ["numbers", String(number)]));
+        return {
+            as_of: result.as_of,
+            items: (result.items as any[]).map((item) => ({
+                number: item.number, outcome: item.outcome, uuid: item.task?.id ?? null,
+                task: item.task ? this.remember(item.task) : null,
+                dependencies: item.dependencies, dependencies_truncated: item.dependencies_truncated, blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                links: item.links, links_truncated: item.links_truncated,
+            })),
+        };
+    }
+
     async create(fields: TaskCreateFields, _opts: { legacy?: TaskLegacy } = {}): Promise<number> {
         const body = await this.body(fields);
         const status = body.status;
@@ -512,6 +560,15 @@ export class ApiTaskStore implements TaskStore {
         return items.map((task) => this.remember(task));
     }
 
+    async newest(filters: TaskFilters, limit: number, before?: number): Promise<TaskPage> {
+        const params = [...ApiTaskStore.params(filters), ["order", "-number"], ["limit", String(limit)]] as Array<[string, string]>;
+        if (before !== undefined) params.push(["before", String(before)]);
+        const page = await this.call("/v1/tasks", params);
+        // An older API ignores order and before, and would answer with the oldest tasks.
+        if (page.next_cursor === undefined) throw new Error("the Tasks API does not support newest-first pages yet");
+        return { tasks: (page.items as any[]).map((task) => this.remember(task)), next_cursor: page.next_cursor };
+    }
+
     async stats(groupBy: GroupBy | null = null, filters: TaskFilters = {}): Promise<TaskStats> {
         const params = ApiTaskStore.params(filters);
         if (groupBy) params.push(["group_by", groupBy]);
@@ -554,13 +611,15 @@ export function automationToken(
     name: string, env: NodeJS.ProcessEnv = process.env, root: string = REPO_ROOT, home: string = homedir(),
 ): string {
     const key = "EMPIRE_AUTOMATION_TOKEN_" + name.toUpperCase().replace(/-/g, "_");
-    if (env[key]) return env[key] as string;
+    if (env[key]?.trim()) return env[key] as string;
     const first = resolve(root, ".runtime", "automation-tokens", `${name}.jwt`);
     for (const path of [first, resolve(home, ".config", "empire-platform", "tokens", `${name}.jwt`)]) {
-        if (!existsSync(path)) continue;
-        const mode = statSync(path).mode;
+        // Only a file that is not there counts as none; one that cannot be reached is an error to show.
+        const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+        if (mode === undefined) continue;
         if (mode & 0o077) throw new Error(`refusing token file ${path}: mode ${(mode & 0o777).toString(8)} is group/world accessible; run chmod 600`);
-        return readFileSync(path, "utf8").trim();
+        const content = readFileSync(path, "utf8").trim();
+        if (content) return content; // a blank file counts as none
     }
     throw new Error(`no token for automation ${JSON.stringify(name)}: set ${key} or create ${first}`);
 }
@@ -666,6 +725,20 @@ export function overrideTaskStoreForTests(factory: ((automation: string) => Task
     storeOverride = factory;
 }
 
+/**
+ * A timer installs the reader's token file after trying it at READER_API_URL, so the file is for that address
+ * only. Any other one, however it was configured, needs a token of its own from the environment.
+ * Returns the address to use.
+ */
+function readerAddress(apiUrl: string, env: NodeJS.ProcessEnv): string {
+    if (env.EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER?.trim()) return apiUrl;
+    if (new URL(apiUrl).href.replace(/\/+$/, "") === READER_API_URL) return READER_API_URL; // href: one spelling
+    throw new Error(
+        `the ${READER_ID} token file is only for ${READER_API_URL}: `
+        + "for another EMPIRE_TASKS_API, set EMPIRE_AUTOMATION_TOKEN_CLAUDE_TASK_READER as well",
+    );
+}
+
 /** Always the Tasks API store. */
 export function openTaskStore(
     automation: string = AUTOMATION_ID,
@@ -673,6 +746,7 @@ export function openTaskStore(
 ): TaskStore {
     if (storeOverride) return storeOverride(automation);
     const env = opts.env ?? process.env;
-    const { apiUrl } = clientSettings(env);
+    const settings = clientSettings(env);
+    const apiUrl = automation === READER_ID ? readerAddress(settings.apiUrl, env) : settings.apiUrl;
     return new ApiTaskStore(apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
 }
