@@ -37,8 +37,4 @@ Unknown fields are refused (the strict schema is what is registered), so `dryRun
 When the runner was called and its answer was lost, the blocker says it is not known whether a run was started and
 the next action is to ask with the same `request_id`, not to send the request again; the tool is not marked idempotent.
 
-`task-flow.ts` registers `get_task_flow`: a read-only view of where each agent task stands and what blocks it (a
-summary of all tasks, filters, and every stage of one task). It joins the task (Tasks API: its status, and its dependencies by the same lookup as `get_tasks`) with the hub's
-observations named by `SOLO_AGENT_TASK_FLOW` and the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (the newest run of each task); for one task asked for by number, what those did not give about its
-prerequisites, loop and pull request is asked of the hub's targeted runner (`SOLO_AGENT_TASK_RUNNER`) as a dry run,
-which starts nothing. A source that is not available makes its stages `unknown`, never progress. Contract and rules: `docs/TASK-FLOW-READ-MODEL.md`.
+`task-flow.ts` registers `get_task_flow`: a read-only view of where each agent task stands and what blocks it (a summary of all tasks, filters, and every stage of one task). It joins two sources: the task itself (Tasks API: its status, and its dependencies by the same lookup as `get_tasks`) and the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (the newest run of each task is the one source of its run stages). For one task asked for by number, what those did not give about it is asked of the hub's targeted runner (`SOLO_AGENT_TASK_RUNNER`) as a dry run, which starts nothing. A source that is not available makes its stages `unknown`, never progress. Contract and rules: `docs/TASK-FLOW-READ-MODEL.md`.
