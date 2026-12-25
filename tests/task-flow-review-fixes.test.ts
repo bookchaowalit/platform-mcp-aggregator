@@ -479,3 +479,52 @@ test("round 10, point 4: a task only the lookup found is in the summary's number
     assert.equal(got.summary.tasks, 1);
     assert.deepEqual(got.summary.waiting_on_owner, got.tasks[0].waiting_on_owner ? [58] : []);
 });
+
+// ---------- round 11 ----------
+
+test("round 11, point 1: a run that failed or went silent on a task marked blocked waits on the owner; without the mark the loop tries again", async () => {
+    for (const over of [{ state: "failed", phase: "ended", outcome: "cannot", detail: "the agent said it cannot do it" }, { state: "stale", phase: "checking" }]) {
+        const flowOf = async (status: string) => (await getTaskFlow({}, readsRuns([run({ task_number: 60, ...over })], async () => [task(60, status)])));
+        const blocked = await flowOf("blocked");
+        assert.deepEqual([blocked.tasks[0].waiting_on_owner, blocked.tasks[0].actor, blocked.summary.waiting_on_owner], [true, "the owner", [60]], over.state);
+        const open = await flowOf("in_progress");
+        assert.deepEqual([open.tasks[0].waiting_on_owner, open.summary.waiting_on_owner], [false, []], over.state);
+    }
+    // CI that still runs on a blocked task is not the owner's to act on.
+    const ci = await getTaskFlow({ task: 60 }, readsRuns([run({ task_number: 60, state: "waiting_ci", phase: "ended", pr: PR, pr_now: { ...OPEN, ci: "running" } })], async () => [task(60, "blocked")]));
+    assert.deepEqual([ci.tasks[0].stage, ci.tasks[0].waiting_on_owner], ["ci", false]);
+});
+
+test("round 11, point 2: changes requested before a confirmed merge no longer decide the flow", async () => {
+    const d = readsRuns([run({ task_number: 61, state: "complete", phase: "ended", outcome: "pr_opened", pr: PR, pr_now: { ...OPEN, state: "MERGED", review: "CHANGES_REQUESTED" } })],
+        async () => [task(61, "in_progress")]);
+    const row = (await getTaskFlow({ task: 61 }, d)).tasks[0];
+    assert.deepEqual([row.state, row.stage, stage(row, "merge").state, stage(row, "review").state], ["waiting", "done", "complete", "unknown"]);
+});
+
+test("round 11, point 3: an approved pull request with no checks at all waits to be merged, and its CI is not said to have passed", async () => {
+    const d = readsRuns([run({ task_number: 62, state: "waiting_review", phase: "ended", pr: PR, pr_now: { ...OPEN, ci: "none", review: "APPROVED" },
+        state_note: "no checks are reported; it waits for review and merge" })], async () => [task(62, "in_progress")]);
+    const row = (await getTaskFlow({ task: 62 }, d)).tasks[0];
+    assert.deepEqual([row.state, row.stage, row.blocker], ["waiting", "merge", "no checks are reported; it waits for review and merge"]);
+    assert.deepEqual([stage(row, "ci").state, stage(row, "ci").blocker], ["unknown", "no checks are reported on the pull request"]);
+});
+
+test("round 11, point 4: a pull request closed without merging fails at the pull request; the run and the fix keep what they did", async () => {
+    for (const kind of ["targeted", "fix"]) {
+        const d = readsRuns([run({ task_number: 63, kind, state: "failed", phase: "ended", outcome: kind === "fix" ? "fix_pushed" : "pr_opened", pr: PR,
+            pr_now: { ...OPEN, state: "CLOSED" }, state_note: "its pull request was closed without merging" })], async () => [task(63, "in_progress")]);
+        const row = (await getTaskFlow({ task: 63 }, d)).tasks[0];
+        assert.deepEqual([row.state, row.stage, row.waiting_on_owner], ["failed", "pull_request", true], kind);
+        assert.deepEqual([stage(row, "session").state, stage(row, kind === "fix" ? "fix" : "start").state], ["complete", "complete"], kind);
+    }
+});
+
+test("round 11, point 5: asking for a task that is not an agent's does not change the summary", async () => {
+    const got = await getTaskFlow({ task: 64 }, {
+        env: {}, now: () => new Date(NOW), listTasks: async () => { throw new Error("list down"); },
+        lookupTasks: async () => [{ number: 64, found: true, blocked_by: [], blocked_reasons: [],
+            task: { id: 64, title: "task 64", status: "blocked", tags: [], updated_at: null } }],
+    });
+    assert.deepEqual([got.tasks.length, got.summary.tasks, got.summary.waiting_on_owner], [1, 0, []]);
+});

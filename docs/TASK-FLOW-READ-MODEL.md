@@ -61,7 +61,8 @@ job is doing; `phase` and `pr_now` are read where the state does not settle it.
 | `waiting_review` with `pr_now` CI passed and review APPROVED (open) | complete | ended | open | complete | complete | waiting at merge, with the hub's `state_note` and the link |
 | `complete` with a pull request | complete (opened) | ended | merged, complete only when `pr_now` says MERGED | unknown (a merged run's CI is not read) | `pr_now.review` | waiting at done when the task is not marked done |
 | `complete` without a pull request | complete when `met_already`, else unknown | ended | unknown | unknown | unknown | by the task's own status |
-| `failed` | failed | failed | unknown or closed (CLOSED = failed, owner) | unknown | unknown | failed at session |
+| `failed`, its opened pull request now CLOSED | complete (opened) | ended | failed (owner) | unknown | unknown | failed at pull request |
+| `failed` otherwise | failed | failed | unknown | unknown | unknown | failed at session |
 | `unknown`, but the run ended with a pull request | complete (opened) | ended | unknown: GitHub gave no answer | unknown | unknown | unknown, with the run's `state_note` |
 | `unknown` otherwise | unknown | unknown | unknown | unknown | unknown | unknown, with the run's `state_note` |
 
@@ -77,10 +78,14 @@ Rules shared by all rows:
   reporting (`stale`), done when it is waiting for CI or review or complete, failed when it failed. Its start is unknown.
 - The `state_note` (or `detail`) is the blocker text whenever the stage has no blocker of its own.
 - Merge: a merged pull request is complete. An open one is waiting at merge only when its CI passed and its review is
-  approved (the merge job or the owner acts); otherwise merge is not_started.
+  approved (the merge job or the owner acts), or its review is approved and it has no checks at all (its CI stays
+  unknown); otherwise merge is not_started.
+- Changes requested before a merge the hub confirms no longer decide anything: the review is then unknown.
 - `waiting_since`: only where a run states when the wait began: the run's `ended` for a CI, review or merge wait, and the
   last activity of a job that stopped reporting. Otherwise null. `next_retry` is always null: no source gives a retry time.
 - A `stale` job never gives a running stage.
+- A task the Tasks API marks `blocked` is not started again by the hub: when its run failed or went silent (start or
+  session), the owner must act. Without that mark the agent loop tries again.
 - A `stale` job whose phase is `checking` (or whose session ended) is not a stalled session: its session is `complete`, and
   its start waits on the agent loop (`the job stopped reporting while checking`, not the owner). Its `waiting_since` is the
   run's last activity.

@@ -213,15 +213,18 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const stoppedAt = stale ? secTime(run.last_activity) : null;
     const native = !!(remote.session || remote.session_id || link(remote.url));
     const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
+    // The hub calls a run failed when its pull request was closed without merging. The run itself did its work: the failure
+    // belongs to the pull request.
+    const closed = state === "failed" && opened && pn?.state === "CLOSED";
     if (run.kind === "fix") {
-        const fixState = working ? "running" : stale ? "stopped" : waiting || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
+        const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
         obs.fix = { run_id: run.run_id, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
     } else {
         // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
         const outcome = stale ? (native && !agentDone ? "started" : "stopped")
             : working ? "already_running"
             // It opened its pull request, whether or not GitHub said how that stands now.
-            : waiting || (state === "unknown" && opened) ? "opened"
+            : waiting || closed || (state === "unknown" && opened) ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
         obs.loop_run = { run_id: run.run_id, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
@@ -229,7 +232,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     if (native) {
         // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running
         // session. A run that ended is over whatever the hub could read about its pull request.
-        const sessionState = state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
+        const sessionState = closed ? "ended" : state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
             : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
         obs.session = {
             session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionState, last_activity: secTime(run.last_activity),
@@ -249,13 +252,14 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         if (prState === "open" && (pn || state === "waiting_ci")) {
             const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
                 // An empty or unknown answer from GitHub never erases the wait the hub's state names.
-                : state === "waiting_ci" ? "pending" : "unknown";
+                : state === "waiting_ci" ? "pending" : pn?.ci === "none" ? "none" : "unknown";
             const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
             obs.ci = { state: ci, failing, reason: ci === "pending" ? reason : "", url, since: ci === "pending" ? endedAt : null, observed_at: checked };
         }
         const decision = pn && typeof pn.review === "string" ? pn.review : "";
         const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
-        const review = decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
+        // Once the hub confirms the merge, changes asked for before it no longer decide anything.
+        const review = decision === "CHANGES_REQUESTED" ? (prState === "merged" ? "unknown" : "findings") : decision === "APPROVED" ? "passed"
             : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
         obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
             since: review === "pending" ? endedAt : null, observed_at: checked };
@@ -440,6 +444,7 @@ export function buildStages(
             ci.state === "passed" ? { ...common, state: "complete" }
             : ci.state === "pending" ? { ...common, state: "waiting", blocker: reason || "CI checks are still running", actor: "CI", since: time(ci.since) }
             : ci.state === "failed" ? { ...common, state: "failed", blocker: failing.length ? `failing checks: ${failing.join(", ")}` : "CI checks failed", actor: "the fix job or the owner" }
+            : ci.state === "none" ? { ...common, state: "unknown", blocker: "no checks are reported on the pull request" }
             : { ...common, state: "unknown", blocker: "the CI source reported a state this read model does not know" }));
     }
 
@@ -471,8 +476,9 @@ export function buildStages(
 
     // No source gives owner decisions to this server: the stage says so, applies to nothing, and decides nothing.
     out.push(stage("owner_decision", { state: "unknown", applicable: false, blocker: DECISIONS_REASON }));
-    // An open pull request waits for merge only when its CI passed and its review is approved.
-    const approvedAndPassed = out.find((s) => s.stage === "ci")?.state === "complete" && out.find((s) => s.stage === "review")?.state === "complete";
+    // An open pull request waits for merge only when its review is approved and its CI passed, or it has no checks at all
+    // (the CI stage then stays unknown: it is not claimed to have passed).
+    const approvedAndPassed = (out.find((s) => s.stage === "ci")?.state === "complete" || ci?.state === "none") && out.find((s) => s.stage === "review")?.state === "complete";
     if (!pr) out.push(absent("merge"));
     else {
         out.push(stage("merge",
@@ -529,6 +535,11 @@ export function buildTaskFlow(
             // An unknown stage that names a reason beats one that only says "no data" (prerequisites first when all are "no data").
             ?? applicable.find((s) => s.state === "unknown" && !s.blocker.startsWith("no data:")) ?? applicable.find((s) => s.state === "unknown")
             ?? applicable.find((s) => s.state === "not_started");
+    // The hub never starts a task marked blocked again: a run of it that failed or went silent is the owner's to take up.
+    if (task?.status === "blocked" && current && (current.stage === "start" || current.stage === "session") && (current.state === "failed" || current.state === "waiting")) {
+        current.owner_action = true;
+        current.actor = "the owner";
+    }
     const loop = rec(obs?.loop_run), session = rec(obs?.session), pr = rec(obs?.pr), fix = rec(obs?.fix);
     const observed = stages.map((s) => s.last_observed).filter((t): t is string => !!t).sort();
     return {
@@ -611,8 +622,8 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
         if (item.found && item.task && !listed.has(item.number) && wanted.includes(item.number)) {
             tasks.push({ ...item.task, blocked_reasons: item.blocked_reasons });
             listed.add(item.number);
-            // A task the lookup found is part of the summary's numbers too.
-            numbers.add(item.number);
+            // An agent task that only the lookup found is part of the summary's numbers too; asking for another task's number is not.
+            if (item.task.tags.some((tag) => tag.startsWith("agent:"))) numbers.add(item.number);
         }
     }
     // Prerequisites are judged per task, from the Tasks API's answer for it: a task the Tasks API does not know, or did not
