@@ -72,7 +72,7 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
  * A word that names a secret, and everything after it. What follows the word is not looked at: a value can be written in
  * more ways than a pattern can list, so the rest of the text goes, harmless words too.
  */
-const NAMED = /(?:token|secret|pwd|pass[\s_-]{0,3}(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption|ssh)[\s_-]{0,3}key|credential|authorization|bearer|รหัสผ่าน)[\s\S]*/i;
+const NAMED = /(?:token|secret|pwd|pass[\W_]*(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption|ssh)[\W_]*key|credential|authorization|bearer|รหัสผ่าน)[\s\S]*/i;
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {

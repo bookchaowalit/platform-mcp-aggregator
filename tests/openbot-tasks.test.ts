@@ -278,6 +278,13 @@ test("everything from a word that names a secret on is cut, whatever form the va
     for (const between of [" [staging]: ", " is ", " -> ", " | ", "\n\n", " for staging, as agreed yesterday with the team: "]) {
         assert.equal(cleanText(`before password${between}${one}`, 2000), "before [rest redacted]", between);
     }
+    // Nor what stands between the parts of its name.
+    for (const name of ["API    key", "api\nkey", "**API** key", "api.key", "pass - word", "PRIVATE__KEY"]) {
+        assert.equal(cleanText(`before ${name.replace(/^\*+/, "")}: ${one}`, 2000), "before [rest redacted]", name);
+    }
+    const slow = performance.now();
+    for (const part of ["api ", "pass-", "api" + " ".repeat(300)]) cleanText(part.repeat(20_000), 100);
+    assert.ok(performance.now() - slow < 2000);
     assert.equal(cleanText("the token count is 5", 100), "the [rest redacted]");
     assert.equal(cleanText("task #677 is done, 5 tests pass", 100), "task #677 is done, 5 tests pass");
     const started = performance.now();
