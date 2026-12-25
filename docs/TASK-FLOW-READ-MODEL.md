@@ -19,7 +19,8 @@ Code: `src/task-flow.ts` (model), `src/tools/task-flow.ts` (tool), `tests/task-f
 | Source | Read from | Gives |
 |---|---|---|
 | `tasks` | the Tasks API, as `list_tasks` does | task status, title, the `agent:*` tag |
-| `prerequisites`, `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes`, `decisions` | the hub's observations named by `SOLO_AGENT_TASK_FLOW` | everything about the run |
+| `prerequisites`, `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes`, `decisions` | the hub's observations named by `SOLO_AGENT_TASK_FLOW` | everything the snapshot reports as read |
+| `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task: its start, session, pull request, CI while the pull request is open, the review it waits for, and a fix job |
 | `prerequisites`, `loop_runs`, `pull_requests` of one task asked for by number, where the observations did not give them (or give no loop record for it) | the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER` (the reader `run_task_now` uses), asked as a dry run | whether the task would start and, if not, why |
 
 ### The runner's dry run (one task)
@@ -32,8 +33,10 @@ read as follows, and a source it fills carries `only_task` in `sources`: it was 
 |---|---|
 | `eligible` | prerequisites met; the loop has no run for the task (`ready` when the task is `todo`) |
 | `waiting_prerequisites` | `prerequisites` waiting on the tasks it names; without names, `start` waiting with the runner's blocker |
-| `quota_exhausted`, `host_unavailable`, `runner_paused`, `blocked` | `start` waiting with the runner's blocker |
-| `already_running` | `start` complete |
+| `quota_exhausted`, `host_unavailable`, `runner_paused` | `start` waiting with the runner's blocker |
+| `blocked` without a pull request link | `start` waiting with the runner's blocker |
+| `blocked` with a pull request link | `start` waiting with the runner's blocker, and `pull_request` closed without merging (failed, with the link) |
+| `already_running` | `start` running (the run is already going; not a completed start) |
 | `waiting_pr`, `already_completed` with a pull request link | `start` complete, the pull request open or merged |
 | anything else, no answer, or the runner not set up | nothing: the sources stay unavailable |
 
@@ -43,6 +46,15 @@ itself: `start` waits for the owner (the task's two tries are used up). A daily 
 The summary rows of the other tasks are not asked about: without the observations their run stages stay `unknown`.
 `sessions`, `ci`, `reviews`, `fixes` and `decisions` come from the observations only.
 
+`SOLO_AGENT_RUN_RECORDS` is an absolute path to `run_records.py` (run as `python3 <file> list --json --days 7`, 30 s limit,
+no shell) or to a `.json` copy of its output. Only the records with the run schema are read. Per task, the newest run
+decides: the run's `task_number`, or for a fix run the branch `agents/task-t<number>` when that is empty. A run's state
+gives: queued = start running; starting, working = start done and session running; stale = session stalled; waiting_ci,
+waiting_review = pull request open (CI from its `pr_now` when read; review pending); complete = pull request merged;
+failed = failed (a closed pull request is failed too); unknown stays unknown. A snapshot record of a source the snapshot
+reports as unread is never used, even when the run records can read that source.
+The run records cover the last 7 days and only this host (no `--all-hosts`): a task with no run in that window is `not_started`.
+
 `SOLO_AGENT_TASK_FLOW` is an absolute path. A `.json` file is read as it is (a snapshot or a fixture); any other
 file is run as `python3 <file> --json` (30 s limit, no shell, no other argument) and must print the same JSON.
 This repository does not ship that reader and does not collect loop, session, pull request or CI data itself.
@@ -51,13 +63,21 @@ Until the hub writes the observations, those sources are reported `available: fa
 Tasks API. Each source is separate, so a partial file gives a
 partial answer.
 
+### Owner queue
+
+`waiting_on_owner` is set only where a stage is made with the owner as its actor (a waiting hold, a waiting session, a rejected
+or failed decision, a runner pause or a blocked task, a fix job that failed, a closed pull request). A skipped task for the loop to
+retry, a failed loop run, a failed CI or review that a fix job can handle, and a stalled session are not in the queue. The
+owner's name in the `actor` text does not decide it.
+
 ### The Tasks API's dependencies
 
 With `lookupTasks` (the same lookup as `get_tasks`, batches of at most 100 numbers), each task's `blocked_by` (the
 unfinished tasks it waits for) gives its `prerequisites` where the observations give none; a task the observations
 name keeps its own record. A task marked blocked shows the Tasks API's blocker reasons. When this lookup is read,
-the `prerequisites` source is available (`sources` shows no `only_task`). A lookup that fails leaves the source as
-the observations gave it.
+the `prerequisites` source is available for that task (`sources` shows no `only_task`). A task the Tasks API does not know,
+or could not be asked about, has no dependency answer: its prerequisites stay `unknown`, even when the snapshot has a record
+of them from a source that was not read. A lookup that fails leaves the task as the observations gave it.
 
 The hub's agent run records (`run_records.py`) are not read here: their outcomes and one record per attempt need a
 mapping that the hub should write as the observations below.

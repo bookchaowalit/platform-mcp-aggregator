@@ -308,7 +308,7 @@ test("summary covers all agent tasks; filters and paging bound the rows", async 
     assert.equal(all.schema, TASK_FLOW_SCHEMA);
     assert.equal(all.summary.tasks, 11); // tasks 670 and 12 carry no agent tag and no observation
     assert.deepEqual(all.summary.by_state, { not_started: 0, ready: 1, running: 0, waiting: 8, failed: 0, skipped: 1, complete: 1, unknown: 0 });
-    assert.deepEqual(all.summary.waiting_on_owner, [710, 708, 706, 704]);
+    assert.deepEqual(all.summary.waiting_on_owner, [708, 706, 704]); // 710 is skipped work for the loop to retry, not the owner
     assert.ok(all.tasks.every((t) => t.stages === undefined));
     const by = async (query: Record<string, unknown>) => (await getTaskFlow(query, deps())).tasks.map((t) => t.task);
     assert.deepEqual(await by({ state: "waiting", stage: "start" }), [703, 702]);
