@@ -65,7 +65,9 @@ what adds to it (`usage`; the send time, agent and text of a `receipt`) 15 more:
 | `unknown` | the fields of this row that OpenBot did not give |
 | `evidence` | with `receipt` only: `answer` (at most 2000 characters) and `files` (names, types, sizes) |
 
-Text is cut, and key-like values are removed again after OpenBot's own cleaning.
+Text is cut, and key-like values are removed again after OpenBot's own cleaning. After a label such as `password:` a quoted
+value goes whole, and an unquoted one takes the rest of its line with it. A value with no label and no known key shape
+cannot be recognised.
 
 ## With an Empire task
 

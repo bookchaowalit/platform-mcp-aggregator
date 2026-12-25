@@ -262,20 +262,22 @@ test("a quoted value is removed whole: both quotes, = and :, JSON keys, an escap
     }
 });
 
-test("a value labelled in Markdown is removed whole", () => {
+test("a value without quotes goes to the end of its line, whatever marks are around it; the next line stays", () => {
     const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
+    const words = `${one} ${two}`;
+    const fence = "`".repeat(3);
     for (const label of ["Password", "API_KEY", "client secret"]) {
-        for (const lead of [`**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `]) {
-            for (const value of [one, `"${one} ${two}"`, `\`${one} ${two}\``, `**${one} ${two}**`]) {
-                const got = cleanText(`${lead}${value} kept`, 300);
-                assert.ok(!got.includes(one) && !got.includes(two), got);
-                assert.ok(got.includes(label) && got.endsWith("[redacted] kept"), got);
+        for (const lead of [`${label}: `, `${label}=`, `**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `, `${label}:\n`]) {
+            for (const value of [words, `"${words}"`, `\`${words}\``, `**${words}**`, `_${words}_`, `~~${words}~~`, `**"${words}"**`, `> ${words}`, `${fence}\n${words}\n${fence}`, `${fence}text\n${words}\n${fence}`]) {
+                const got = cleanText(`before ${lead}${value}\nkept`, 300);
+                assert.ok(!got.includes(one) && !got.includes(two), `${lead}${value} -> ${got}`);
+                assert.ok(got.startsWith("before ") && got.includes(label) && got.endsWith("kept"), got);
             }
         }
     }
     // Long text full of marks stays quick.
     const started = performance.now();
-    cleanText(`password${"*".repeat(100_000)} ${"password ".repeat(10_000)}`, 100);
+    cleanText(`password${"*".repeat(50_000)} ${"password ".repeat(5_000)} password:${"` ".repeat(20_000)}`, 100);
     assert.ok(performance.now() - started < 1000);
 });
 
