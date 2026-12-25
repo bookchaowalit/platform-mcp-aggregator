@@ -266,7 +266,7 @@ test("a value without quotes goes to the end of its line, whatever marks are aro
     const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
     const words = `${one} ${two}`;
     const fence = "`".repeat(3);
-    for (const label of ["Password", "API_KEY", "client secret"]) {
+    for (const label of ["Password", "API_KEY", "API key", "api-keys", "Access key", "private key", "Passphrase", "Credentials", "Password (staging)", "รหัสผ่าน", "client secret"]) {
         for (const lead of [`${label}: `, `${label}=`, `**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `, `${label}:\n`]) {
             for (const value of [words, `"${words}"`, `\`${words}\``, `**${words}**`, `_${words}_`, `~~${words}~~`, `**"${words}"**`, `> ${words}`, `${fence}\n${words}\n${fence}`, `${fence}text\n${words}\n${fence}`]) {
                 const got = cleanText(`before ${lead}${value}\nkept`, 300);

@@ -76,7 +76,7 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
  * too little.
  */
 const LABELLED = new RegExp([
-    /((?:token|secret|password|passwd|api[_-]?key|authorization)[\\"'`*_~]*\s*[=:]\s*)/,
+    /((?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?(?: ?\([^()\r\n]{0,40}\))?[\\"'`*_~]*\s*[=:]\s*)/,
     /(?:[`*_~>\s]*`{3}[a-z]{0,10}\s*\n)?[`*_~>\s]*/,
     /(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|[^\r\n]+)/,
 ].map((part) => part.source).join(""), "gi");
