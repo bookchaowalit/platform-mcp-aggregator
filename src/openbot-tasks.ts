@@ -37,11 +37,10 @@ const MAX_SCAN = 1000;
 
 export const openBotTasksInputSchema = z.object({
     receipt: z.string().regex(RECEIPT).optional().describe("One task message's receipt: the answer adds its answer text and output files"),
-    query: z.string().min(1).max(256).optional().describe("Only messages whose text contains this, for example #677"),
     overdue_after_minutes: z.number().int().min(1).max(10_080).default(60).describe("An active task older than this is marked overdue"),
     limit: z.number().int().min(1).max(50).default(25),
     offset: z.number().int().min(0).max(100_000).default(0),
-}).strict().refine((q) => q.receipt === undefined || (q.query === undefined && q.offset === 0), "receipt goes without query and offset");
+}).strict().refine((q) => q.receipt === undefined || q.offset === 0, "receipt goes without offset");
 
 export type OpenBotDeps = {
     env?: NodeJS.ProcessEnv;
@@ -167,7 +166,7 @@ async function call(client: Client, name: ReadTool, args: Record<string, unknown
     return rec(got.structuredContent);
 }
 
-async function listPage(client: Client, args: { offset: number; limit: number; query?: string }, until: number): Promise<Record<string, unknown>[]> {
+async function listPage(client: Client, args: { offset: number; limit: number }, until: number): Promise<Record<string, unknown>[]> {
     const { tasks } = await call(client, "openbot.list_tasks", args, until);
     if (!Array.isArray(tasks)) throw new ReadError("bad_answer");
     const rows = tasks.map(rec);
@@ -248,7 +247,7 @@ export async function getOpenBotTasks(raw: unknown, deps: OpenBotDeps = {}) {
             if (task.state === "completed" && task.evidence.answer === null) task.unknown.push("answer");
             return answer("ok", { truncated: false, tasks: [task] });
         }
-        const rows = await listPage(client, { offset: query.offset, limit: query.limit + 1, ...(query.query ? { query: query.query } : {}) }, main);
+        const rows = await listPage(client, { offset: query.offset, limit: query.limit + 1 }, main);
         // Now, not after the next call: a slow get_usage must not age the rows.
         const observed = clock();
         const usage = await readUsage(client, extra());

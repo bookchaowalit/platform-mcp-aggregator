@@ -34,7 +34,7 @@ The variable takes a file only, never a command line, so nothing in it is read b
 
 | OpenBot tool (0.94, MCP server 1.1.0) | Gives |
 |---|---|
-| `list_tasks` (`offset`, `limit`, `query`) | `receipt`, `taskRef`, `agentId`, `state`, `createdAt`, `text` (first 500 characters), newest first |
+| `list_tasks` (`offset`, `limit`) | `receipt`, `taskRef`, `agentId`, `state`, `createdAt`, `text` (first 500 characters), newest first |
 | `get_task_result` (`receipt`) | `state`, `answer` (only when completed), `files` |
 | `get_usage` | messages sent in the last hour, active ones, cost, hourly limit |
 
@@ -43,8 +43,8 @@ use. Any other receipt answers `not_found`, the same as one that never existed.
 
 ## Query
 
-`receipt` (one message, with its answer and files), or `query` (text contains), `limit` (1-50, default 25) and
-`offset`. `overdue_after_minutes` (default 60) sets when an active task counts as old. Unknown fields are refused.
+`receipt` (one message, with its answer and files), or `limit` (1-50, default 25) and `offset`. OpenBot can also
+search the text; that is not offered, because a match would hint at words this answer hides. `overdue_after_minutes` (default 60) sets when an active task counts as old. Unknown fields are refused.
 
 ## Answer
 
@@ -72,9 +72,9 @@ A value with no label and no known key shape cannot be recognised.
 
 ## With an Empire task
 
-OpenBot has no field for an Empire task, so the text is the only tie: ask with `query: "#677"`, or take a number of
-`mentioned_tasks` to `get_task_flow`, which stays the only read model of agent tasks. A mention after the first 500
-characters is found by `query` but not listed in `mentioned_tasks`.
+OpenBot has no field for an Empire task, so the text is the only tie: take a number of `mentioned_tasks`
+to `get_task_flow`, which stays the only read model of agent tasks. A mention after the first 500
+characters is not listed.
 
 ## What OpenBot 0.94 does not give
 

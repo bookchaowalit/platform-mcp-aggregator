@@ -37,8 +37,8 @@ function openBot({ slowList = 0, rows = [], deny, fail, only, override }: Fake) 
             const owned = rows.filter((r) => r.sender === "mine");
             if (params.name === "openbot.list_tasks") {
                 if (slowList) await new Promise((done) => setTimeout(done, slowList));
-                const { offset, limit, query } = args as { offset: number; limit: number; query?: string };
-                return give({ tasks: owned.filter((r) => !query || r.text.includes(query)).slice(offset, offset + limit)
+                const { offset, limit } = args as { offset: number; limit: number };
+                return give({ tasks: owned.slice(offset, offset + limit)
                     .map(({ receipt, agentId, state, createdAt, text }) => ({ receipt, taskRef: receipt, agentId, state, createdAt, text })) });
             }
             if (params.name === "openbot.get_usage") return give({ used: 2, active: 1, costUsd: 0.5, unknown: false, runsPerHour: 30 });
@@ -218,13 +218,13 @@ test("the rows are as old as when the list was read, however slow get_usage is",
         [[new Date(NOW).toISOString(), 3600, false], [new Date(NOW).toISOString(), 60, false]]);
 });
 
-test("pagination and query", async () => {
-    const rows = Array.from({ length: 5 }, (_, n) => row(`r${n}`, "completed", n, { text: n === 3 ? "about #677" : "x" }));
+test("pagination, and no search: a match would hint at words the answer hides", async () => {
+    const rows = Array.from({ length: 5 }, (_, n) => row(`r${n}`, "completed", n));
     const first = await read({ rows }, { limit: 2 });
     assert.deepEqual([first.got.tasks.map((t: { receipt: string }) => t.receipt), first.got.truncated], [["r0", "r1"], true]);
     const last = await read({ rows }, { limit: 2, offset: 4 });
     assert.deepEqual([last.got.tasks.map((t: { receipt: string }) => t.receipt), last.got.truncated], [["r4"], false]);
-    assert.deepEqual((await read({ rows }, { query: "#677" })).got.tasks.map((t: { receipt: string }) => t.receipt), ["r3"]);
+    await assert.rejects(read({ rows }, { query: "#677" }));
 });
 
 test("text and answers are bounded, and a labelled value or a login in a link is removed", async () => {
