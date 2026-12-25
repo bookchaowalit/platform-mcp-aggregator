@@ -70,10 +70,14 @@ const ident = (value: unknown): string | null => (typeof value === "string" && R
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 /**
- * A labelled value: the label (quoted or not), `=` or `:`, then the whole quoted value, or one unquoted word. An escaped
- * quote does not end a quoted value, and without its closing quote the rest of the text goes: too much rather than too little.
+ * A labelled value: the label (quoted, or in Markdown bold or code), `=` or `:`, then the whole quoted, bold or code value,
+ * or one plain word. An escaped quote does not end a quoted value, and without its closing mark the rest of the text goes:
+ * too much rather than too little.
  */
-const LABELLED = /((?:token|secret|password|passwd|api[_-]?key|authorization)\\*["']?\s*[=:]\s*)(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|(?:(?:bearer|basic|token)\s+)?\S+)/gi;
+const LABELLED = new RegExp([
+    /((?:token|secret|password|passwd|api[_-]?key|authorization)[\\"'`*_~]*\s*[=:](?:[*_~]+(?=\s))?\s*)/,
+    /(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|`+[^`]*(?:`+|$)|\*+[^*]*(?:\*+|$)|(?:(?:bearer|basic|token)\s+)?\S+)/,
+].map((part) => part.source).join(""), "gi");
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {

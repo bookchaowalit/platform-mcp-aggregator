@@ -262,6 +262,23 @@ test("a quoted value is removed whole: both quotes, = and :, JSON keys, an escap
     }
 });
 
+test("a value labelled in Markdown is removed whole", () => {
+    const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
+    for (const label of ["Password", "API_KEY", "client secret"]) {
+        for (const lead of [`**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `]) {
+            for (const value of [one, `"${one} ${two}"`, `\`${one} ${two}\``, `**${one} ${two}**`]) {
+                const got = cleanText(`${lead}${value} kept`, 300);
+                assert.ok(!got.includes(one) && !got.includes(two), got);
+                assert.ok(got.includes(label) && got.endsWith("[redacted] kept"), got);
+            }
+        }
+    }
+    // Long text full of marks stays quick.
+    const started = performance.now();
+    cleanText(`password${"*".repeat(100_000)} ${"password ".repeat(10_000)}`, 100);
+    assert.ok(performance.now() - started < 1000);
+});
+
 test("a quote inside a JSON value does not end it, escaped once or more", () => {
     const [one, two, three] = [1, 2, 3].map(() => randomBytes(6).toString("hex"));
     let text = JSON.stringify({ password: `${one}"${two} ${three}` });
