@@ -78,9 +78,9 @@ const NAMED = /(?:token|secret|pwd|pass[\W_]*(?:word|wd|phrase|code)|(?:api|acce
 export function cleanText(value: unknown, limit: number): string {
     if (typeof value !== "string") return "";
     return clean(value
+        .replace(NAMED, "[rest redacted]") // first: another rule could take the word away and leave the value
         .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted]")
-        .replace(/:\/\/[^\s/]+@/g, "://[redacted]@")
-        .replace(NAMED, "[rest redacted]"), limit);
+        .replace(/:\/\/[^\s/]+@/g, "://[redacted]@"), limit);
 }
 
 /** Empire task numbers the message itself names ("task #677"). A mention, not proof that the work belongs to it. */

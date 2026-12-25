@@ -278,6 +278,7 @@ test("everything from a word that names a secret on is cut, whatever form the va
     for (const between of [" [staging]: ", " is ", " -> ", " | ", "\n\n", " for staging, as agreed yesterday with the team: "]) {
         assert.equal(cleanText(`before password${between}${one}`, 2000), "before [rest redacted]", between);
     }
+    assert.equal(cleanText(`see https://example.test?password=x@${one}`, 2000), "see https://example.test?[rest redacted]");
     // Nor what stands between the parts of its name.
     for (const name of ["API    key", "api\nkey", "**API** key", "api.key", "pass - word", "PRIVATE__KEY"]) {
         assert.equal(cleanText(`before ${name.replace(/^\*+/, "")}: ${one}`, 2000), "before [rest redacted]", name);
