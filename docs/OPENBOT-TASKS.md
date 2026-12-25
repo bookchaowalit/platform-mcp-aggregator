@@ -37,7 +37,8 @@ use. Any other receipt answers `not_found`, the same as one that never existed.
 
 `source` says whether OpenBot was read: `code` is `ok`, `not_found`, `access_denied`, `unavailable`, `bad_answer` or
 `not_configured`. When `source.available` is false, the empty list says nothing about OpenBot. `usage` comes with
-the list only. `truncated` is true when there are more rows.
+the list only. `truncated` is true when there are more rows. The main read has 30 seconds and
+what adds to it (`usage`; the send time, agent and text of a `receipt`) 15 more: what is late is null.
 
 | Field | Meaning |
 |---|---|

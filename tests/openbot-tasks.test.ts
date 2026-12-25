@@ -20,8 +20,8 @@ type Row = { receipt: string; sender: string; agentId: string; state: string; cr
 const row = (receipt: string, state: string, minutes: number, more: Partial<Row> = {}): Row =>
     ({ receipt, sender: "mine", agentId: "agent-a", state, createdAt: ago(minutes), text: `do ${receipt}`, ...more });
 
-type Fake = { rows?: Row[]; deny?: boolean; fail?: string; only?: string; override?: Record<string, Record<string, unknown>> };
-function openBot({ rows = [], deny, fail, only, override }: Fake) {
+type Fake = { slowList?: number; rows?: Row[]; deny?: boolean; fail?: string; only?: string; override?: Record<string, Record<string, unknown>> };
+function openBot({ slowList = 0, rows = [], deny, fail, only, override }: Fake) {
     const calls: { name: string; args: Record<string, unknown> }[] = [];
     const connect = () => {
         const [near, far] = InMemoryTransport.createLinkedPair();
@@ -36,6 +36,7 @@ function openBot({ rows = [], deny, fail, only, override }: Fake) {
             if (override?.[params.name]) return give(override[params.name]);
             const owned = rows.filter((r) => r.sender === "mine");
             if (params.name === "openbot.list_tasks") {
+                if (slowList) await new Promise((done) => setTimeout(done, slowList));
                 const { offset, limit, query } = args as { offset: number; limit: number; query?: string };
                 return give({ tasks: owned.filter((r) => !query || r.text.includes(query)).slice(offset, offset + limit)
                     .map(({ receipt, agentId, state, createdAt, text }) => ({ receipt, taskRef: receipt, agentId, state, createdAt, text })) });
@@ -109,6 +110,22 @@ test("one receipt whose list row cannot be read still gives its state, the rest 
     const { got } = await read({ rows: [row("r", "running", 5)], fail: "down", only: "openbot.list_tasks" }, { receipt: "r" });
     assert.equal(got.tasks[0].state, "running");
     assert.ok(["agent_id", "created_at", "text", "mentioned_tasks"].every((f) => got.tasks[0].unknown.includes(f)));
+});
+
+test("a slow list does not hold back one receipt: its state comes in time and the search stops", async () => {
+    const rows = [...Array.from({ length: 900 }, (_, n) => row(`filler-${n}`, "completed", 1)), row("r", "running", 5)];
+    const { deps, calls } = openBot({ rows, slowList: 40 });
+    const started = performance.now();
+    const got = await getOpenBotTasks({ receipt: "r" }, { ...deps, extraMs: 100 }) as any;
+    assert.ok(performance.now() - started < 300);
+    assert.equal(got.tasks[0].state, "running");
+    assert.ok(got.tasks[0].unknown.includes("created_at"));
+    const asked = calls.length;
+    await new Promise((done) => setTimeout(done, 150));
+    assert.ok(asked <= 4 && calls.length === asked);
+    // The list itself is the answer when no receipt is asked for: too slow is unavailable, not empty.
+    const list = await getOpenBotTasks({}, { ...deps, mainMs: 20 });
+    assert.equal(list.source.code, "unavailable");
 });
 
 test("another connection's task is neither listed nor readable, and nothing about it leaks", async () => {

@@ -27,7 +27,9 @@ export type OpenBotState = (typeof OPENBOT_STATES)[number];
 const ACTIVE: readonly OpenBotState[] = ["queued", "starting", "running", "waiting_for_person"];
 
 const RECEIPT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const CALL_TIMEOUT_MS = 30_000;
+/** Time for what the answer is about (connect and its first read), then for what only adds to it. Together they stay under the 60 s after which an MCP client usually gives up. */
+const MAIN_MS = 30_000;
+const EXTRA_MS = 15_000;
 const UPSTREAM_PAGE = 100;
 /** How far back one receipt is looked for in the list (its send time and agent are only there). */
 const MAX_SCAN = 1000;
@@ -46,6 +48,8 @@ export type OpenBotDeps = {
     now?: () => number;
     /** Opens the connection to the bridge (tests give an in-memory one). */
     connect?: (bridge: string) => Transport;
+    mainMs?: number;
+    extraMs?: number;
 };
 
 type SourceCode = "ok" | "not_configured" | "unavailable" | "access_denied" | "not_found" | "bad_answer";
@@ -133,10 +137,14 @@ function openBridge(bridge: string, env: NodeJS.ProcessEnv): Transport {
     return new StdioClientTransport({ command, args, stderr: "ignore" });
 }
 
-async function call(client: Client, name: ReadTool, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** A moment on a clock that never jumps, and the milliseconds left until it. */
+const within = (ms: number): number => performance.now() + ms;
+const left = (until: number): number => Math.max(1, Math.ceil(until - performance.now()));
+
+async function call(client: Client, name: ReadTool, args: Record<string, unknown>, until: number): Promise<Record<string, unknown>> {
     let got: Record<string, unknown>;
     try {
-        got = rec(await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS }));
+        got = rec(await client.callTool({ name, arguments: args }, undefined, { timeout: left(until) }));
     } catch (error) {
         // The bridge reports OpenBot's HTTP status in its message; the message itself is not passed on.
         throw new ReadError(/\bHTTP 40[13]\b/.test(String((error as Error)?.message)) ? "access_denied" : "unavailable");
@@ -148,8 +156,8 @@ async function call(client: Client, name: ReadTool, args: Record<string, unknown
     return rec(got.structuredContent);
 }
 
-async function listPage(client: Client, args: { offset: number; limit: number; query?: string }): Promise<Record<string, unknown>[]> {
-    const { tasks } = await call(client, "openbot.list_tasks", args);
+async function listPage(client: Client, args: { offset: number; limit: number; query?: string }, until: number): Promise<Record<string, unknown>[]> {
+    const { tasks } = await call(client, "openbot.list_tasks", args, until);
     if (!Array.isArray(tasks)) throw new ReadError("bad_answer");
     const rows = tasks.map(rec);
     // One item that is not a task makes the whole answer doubtful: a count or an empty row would be made up.
@@ -157,11 +165,11 @@ async function listPage(client: Client, args: { offset: number; limit: number; q
     return rows.slice(0, args.limit);
 }
 
-/** The list row of one receipt, or undefined when it is not among the newest MAX_SCAN or the list cannot be read. */
-async function findRow(client: Client, receipt: string): Promise<Record<string, unknown> | undefined> {
+/** The list row of one receipt, or undefined when it is not among the newest MAX_SCAN or the list cannot be read in time. */
+async function findRow(client: Client, receipt: string, until: number): Promise<Record<string, unknown> | undefined> {
     try {
-        for (let offset = 0; offset < MAX_SCAN; offset += UPSTREAM_PAGE) {
-            const page = await listPage(client, { offset, limit: UPSTREAM_PAGE });
+        for (let offset = 0; offset < MAX_SCAN && performance.now() < until; offset += UPSTREAM_PAGE) {
+            const page = await listPage(client, { offset, limit: UPSTREAM_PAGE }, until);
             const row = page.find((r) => r.receipt === receipt);
             if (row || page.length < UPSTREAM_PAGE) return row;
         }
@@ -171,9 +179,9 @@ async function findRow(client: Client, receipt: string): Promise<Record<string, 
     return undefined;
 }
 
-async function readUsage(client: Client) {
+async function readUsage(client: Client, until: number) {
     try {
-        const u = await call(client, "openbot.get_usage", {});
+        const u = await call(client, "openbot.get_usage", {}, until);
         return {
             active: count(u.active), sent_last_hour: count(u.used), max_per_hour: count(u.runsPerHour),
             // OpenBot says `unknown` when the cost of a run is missing: its sum is then too low to show.
@@ -203,17 +211,19 @@ export async function getOpenBotTasks(raw: unknown, deps: OpenBotDeps = {}) {
     const bridge = (env.SOLO_OPENBOT_BRIDGE ?? "").trim();
     if (!isAbsolute(bridge) || !(deps.exists ?? existsSync)(bridge)) return answer("not_configured");
     const client = new Client({ name: "solo-empire-openbot-read", version: "1.0.0" });
+    const main = within(deps.mainMs ?? MAIN_MS);
+    const extra = () => within(deps.extraMs ?? EXTRA_MS);
     try {
         try {
-            await client.connect(deps.connect?.(bridge) ?? openBridge(bridge, env), { timeout: CALL_TIMEOUT_MS });
+            await client.connect(deps.connect?.(bridge) ?? openBridge(bridge, env), { timeout: left(main) });
         } catch (error) {
             throw new ReadError(/\bHTTP 40[13]\b/.test(String((error as Error)?.message)) ? "access_denied" : "unavailable");
         }
         if (query.receipt !== undefined) {
-            const result = await call(client, "openbot.get_task_result", { receipt: query.receipt });
+            const result = await call(client, "openbot.get_task_result", { receipt: query.receipt }, main);
             if (result.receipt !== query.receipt || typeof result.state !== "string") throw new ReadError("bad_answer");
             const observed = clock();
-            const row = await findRow(client, query.receipt);
+            const row = await findRow(client, query.receipt, extra());
             const files = Array.isArray(result.files) ? result.files.map(rec) : [];
             const task = {
                 ...toRow({ ...row, receipt: query.receipt, state: result.state }, observed, query.overdue_after_minutes),
@@ -227,10 +237,10 @@ export async function getOpenBotTasks(raw: unknown, deps: OpenBotDeps = {}) {
             if (task.state === "completed" && task.evidence.answer === null) task.unknown.push("answer");
             return answer("ok", { truncated: false, tasks: [task] });
         }
-        const rows = await listPage(client, { offset: query.offset, limit: query.limit + 1, ...(query.query ? { query: query.query } : {}) });
+        const rows = await listPage(client, { offset: query.offset, limit: query.limit + 1, ...(query.query ? { query: query.query } : {}) }, main);
         // Now, not after the next call: a slow get_usage must not age the rows.
         const observed = clock();
-        const usage = await readUsage(client);
+        const usage = await readUsage(client, extra());
         return answer("ok", {
             usage,
             truncated: rows.length > query.limit,
