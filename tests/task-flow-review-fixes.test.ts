@@ -528,3 +528,38 @@ test("round 11, point 5: asking for a task that is not an agent's does not chang
     });
     assert.deepEqual([got.tasks.length, got.summary.tasks, got.summary.waiting_on_owner], [1, 0, []]);
 });
+
+// ---------- round 12 ----------
+
+test("round 12, point 1: a failed fix job the hub tries again is not the owner's; one of a blocked task is", async () => {
+    for (const outcome of ["not_started", "failed"]) {
+        const flowOf = async (status: string) => (await getTaskFlow({ task: 65 }, readsRuns([run({ task_number: 65, kind: "fix", state: "failed", phase: "ended", outcome, detail: "the job did not start" })],
+            async () => [task(65, status)]))).tasks[0];
+        const row = await flowOf("in_progress");
+        assert.deepEqual([row.state, row.stage, row.waiting_on_owner], ["failed", "fix", false], outcome);
+        assert.match(row.actor, /^the merge job/);
+        assert.equal((await flowOf("blocked")).waiting_on_owner, true, outcome);
+    }
+});
+
+test("round 12, point 2: a review still required on a merged pull request does not decide the flow", async () => {
+    const d = readsRuns([run({ task_number: 66, state: "complete", phase: "ended", outcome: "pr_opened", pr: PR, pr_now: { ...OPEN, state: "MERGED", review: "REVIEW_REQUIRED" } })],
+        async () => [task(66, "in_progress")]);
+    const row = (await getTaskFlow({ task: 66 }, d)).tasks[0];
+    assert.deepEqual([row.state, row.stage, stage(row, "review").state], ["waiting", "done", "unknown"]);
+});
+
+test("round 12, point 3: a pull request that could not be read is the reason shown, not the missing session of a headless run", async () => {
+    const d = readsRuns([run({ task_number: 67, state: "unknown", phase: "ended", outcome: "pr_opened", pr: PR, pr_now: null, remote: { why: "print mode has no session" },
+        state_note: "its pull request was opened; how it stands now was not read" })], async () => [task(67, "in_progress")]);
+    const row = (await getTaskFlow({ task: 67 }, d)).tasks[0];
+    assert.deepEqual([row.state, row.stage, row.blocker], ["unknown", "pull_request", "its pull request was opened; how it stands now was not read"]);
+});
+
+test("round 12, point 4: the lookup, read after the list, gives the newer status", async () => {
+    const got = await getTaskFlow({ task: 68 }, readsRuns([], async () => [task(68, "in_progress")], {
+        lookupTasks: async () => [{ number: 68, found: true, blocked_by: [], blocked_reasons: [],
+            task: { id: 68, title: "task 68", status: "done", tags: ["agent:claude"], updated_at: null } }],
+    }));
+    assert.deepEqual([got.tasks[0].state, got.tasks[0].task_status, got.summary.by_state.complete], ["complete", "done", 1]);
+});

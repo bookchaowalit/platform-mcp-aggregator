@@ -75,17 +75,19 @@ Rules shared by all rows:
   `complete` is unknown, with the `state_note` as its blocker, and so is its merge.
 - CI is read only while the pull request is open. A merged pull request's old failed check is never the blocker.
 - A fix run (`kind` `fix`) gives the fix stage: running while it works, waiting for the agent loop when it stopped
-  reporting (`stale`), done when it is waiting for CI or review or complete, failed when it failed. Its start is unknown.
+  reporting (`stale`), done when it is waiting for CI or review or complete, failed when it failed. A failed fix is
+  the owner's only when the job says it cannot fix it (`CANNOT FIX:`) or the task is marked blocked; the merge job tries
+  any other again. Its start is unknown.
 - The `state_note` (or `detail`) is the blocker text whenever the stage has no blocker of its own.
 - Merge: a merged pull request is complete. An open one is waiting at merge only when its CI passed and its review is
   approved (the merge job or the owner acts), or its review is approved and it has no checks at all (its CI stays
   unknown); otherwise merge is not_started.
-- Changes requested before a merge the hub confirms no longer decide anything: the review is then unknown.
+- A review asked for or not passed before a merge the hub confirms no longer decides anything: the review is then unknown.
 - `waiting_since`: only where a run states when the wait began: the run's `ended` for a CI, review or merge wait, and the
   last activity of a job that stopped reporting. Otherwise null. `next_retry` is always null: no source gives a retry time.
 - A `stale` job never gives a running stage.
-- A task the Tasks API marks `blocked` is not started again by the hub: when its run failed or went silent (start or
-  session), the owner must act. Without that mark the agent loop tries again.
+- A task the Tasks API marks `blocked` is not started again by the hub: when its run failed or went silent (start,
+  session or fix), the owner must act. Without that mark the agent loop tries again.
 - A `stale` job whose phase is `checking` (or whose session ended) is not a stalled session: its session is `complete`, and
   its start waits on the agent loop (`the job stopped reporting while checking`, not the owner). Its `waiting_since` is the
   run's last activity.

@@ -86,13 +86,13 @@ test("review wait: the reviewer must act (the review is required)", async () => 
     assert.equal(flow.waiting_on_owner, false);
 });
 
-test("fix job: a running fix job is the fix stage; a failed one is the owner's", async () => {
+test("fix job: a running fix job is the fix stage; one that says it cannot fix it is the owner's", async () => {
     const fixRun = (state: string, note: string) => run({ kind: "fix", task_number: null, branch: "agents/task-t707", run_id: "r707-fix", state, phase: "working", state_note: note });
     const running = await one(707, deps([fixRun("working", "")]));
     assert.deepEqual([running.flow.state, running.flow.stage, running.flow.blocker], ["running", "fix", "a fix job is running"]);
-    const failed = await one(707, deps([fixRun("failed", "the fix job could not fix it")]));
+    const failed = await one(707, deps([fixRun("failed", "the fix job changed nothing (CANNOT FIX: a limit outside the branch)")]));
     assert.deepEqual([failed.flow.state, failed.flow.stage, failed.flow.blocker, failed.flow.waiting_on_owner],
-        ["failed", "fix", "the fix job could not fix it", true]);
+        ["failed", "fix", "the fix job changed nothing (CANNOT FIX: a limit outside the branch)", true]);
 });
 
 test("completion: only the task's own status done completes the flow", async () => {

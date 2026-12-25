@@ -218,7 +218,10 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const closed = state === "failed" && opened && pn?.state === "CLOSED";
     if (run.kind === "fix") {
         const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
-        obs.fix = { run_id: run.run_id, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
+        // Only the fix job's own words say that another try will not help: the hub tries any other failed fix again, a limited
+        // number of times, and tells the owner itself when it stops.
+        const cannot = run.outcome === "cannot" || /\bCANNOT (FIX|DO):/.test(`${run.detail ?? ""} ${run.state_note ?? ""}`);
+        obs.fix = { run_id: run.run_id, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
     } else {
         // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
         const outcome = stale ? (native && !agentDone ? "started" : "stopped")
@@ -258,8 +261,8 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         }
         const decision = pn && typeof pn.review === "string" ? pn.review : "";
         const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
-        // Once the hub confirms the merge, changes asked for before it no longer decide anything.
-        const review = decision === "CHANGES_REQUESTED" ? (prState === "merged" ? "unknown" : "findings") : decision === "APPROVED" ? "passed"
+        // Once the hub confirms the merge, a review that was asked for or not passed before it no longer decides anything.
+        const review = prState === "merged" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
             : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
         obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
             since: review === "pending" ? endedAt : null, observed_at: checked };
@@ -470,7 +473,8 @@ export function buildStages(
             : fix.state === "running" ? { ...common, state: "running", blocker: "a fix job is running" }
             // A fix job that stopped reporting waits on the agent loop: it is not running, and the owner does not act yet.
             : fix.state === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the agent-tasks loop", since: time(fix.since) }
-            : fix.state === "failed" ? { ...common, state: "failed", blocker: reason || "the fix job could not fix it", actor: "the owner", owner: true }
+            : fix.state === "failed" && fix.cannot === true ? { ...common, state: "failed", blocker: reason || "the fix job could not fix it", actor: "the owner", owner: true }
+            : fix.state === "failed" ? { ...common, state: "failed", blocker: reason || "the fix job failed", actor: "the merge job (it tries again a limited number of times, then tells the owner)" }
             : { ...common, state: "unknown", blocker: "the fix source reported a state this read model does not know" }));
     }
 
@@ -532,11 +536,13 @@ export function buildTaskFlow(
     const ownerStage = ownerOpen[ownerOpen.length - 1];
     const current = done.state === "complete" ? undefined : done.state === "skipped" ? done
         : ownerStage ?? furthest
+            // A pull request the run names, whose state could not be read, says more than a stage nothing was observed for.
+            ?? (rec(obs?.pr) ? applicable.find((s) => s.stage === "pull_request" && s.state === "unknown") : undefined)
             // An unknown stage that names a reason beats one that only says "no data" (prerequisites first when all are "no data").
             ?? applicable.find((s) => s.state === "unknown" && !s.blocker.startsWith("no data:")) ?? applicable.find((s) => s.state === "unknown")
             ?? applicable.find((s) => s.state === "not_started");
     // The hub never starts a task marked blocked again: a run of it that failed or went silent is the owner's to take up.
-    if (task?.status === "blocked" && current && (current.stage === "start" || current.stage === "session") && (current.state === "failed" || current.state === "waiting")) {
+    if (task?.status === "blocked" && current && ["start", "session", "fix"].includes(current.stage) && (current.state === "failed" || current.state === "waiting")) {
         current.owner_action = true;
         current.actor = "the owner";
     }
@@ -613,8 +619,10 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
     const answers = await readDependencies(wanted, deps.lookupTasks);
     tasks = tasks.map((t) => {
         const item = answers.get(t.id);
-        const reasons = item?.found ? item.blocked_reasons : [];
-        return reasons.length ? { ...t, blocked_reasons: reasons } : t;
+        if (!item?.found) return t;
+        // The lookup was read after the list: where it gives the record, its status is the newer one.
+        const now = item.task ? { ...t, status: item.task.status, updated_at: item.task.updated_at } : t;
+        return item.blocked_reasons.length ? { ...now, blocked_reasons: item.blocked_reasons } : now;
     });
     // A task the lookup found but the list does not hold (the list failed, or it is not listed) takes its record from the lookup.
     const listed = new Set(tasks.map((t) => t.id));
