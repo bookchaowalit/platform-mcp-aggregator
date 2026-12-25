@@ -1,7 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getTaskFlow, taskFlowInputSchema, type FlowDeps } from "../task-flow.js";
 import { runTaskNow } from "../task-run.js";
-import { openTaskStore } from "../task-store.js";
+import { openReadTaskStore } from "../task-store.js";
+
+/** The same credential choice as list_tasks and get_tasks: the automation token, else the read-only reader. */
+const READ_AS = "legacy-mcp";
+const READ_CHANNEL = "mcp";
 
 /** A status question does not wait as long as a start: a slower dry run leaves those sources unknown. */
 const ASK_RUNNER_TIMEOUT_MS = 45_000;
@@ -24,7 +28,12 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
     }, async (input) => {
         try {
             const result = await getTaskFlow(input, {
-                listTasks: () => openTaskStore("legacy-mcp", { channel: "mcp" }).list({ include_archived: false }),
+                listTasks: () => openReadTaskStore(READ_AS, { channel: READ_CHANNEL }).list({ include_archived: false }),
+                lookupTasks: async (numbers) => (await openReadTaskStore(READ_AS, { channel: READ_CHANNEL }).lookup(numbers)).items
+                    .map((item) => ({
+                        number: item.number, found: item.outcome === "found",
+                        blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                    })),
                 // A dry run: the runner checks and answers, it starts and records nothing.
                 askRunner: (task) => runTaskNow({ task, dry_run: true }, { timeoutMs: ASK_RUNNER_TIMEOUT_MS }),
                 ...deps,

@@ -64,6 +64,20 @@ test("quota: waits with the loop's reason and the next known retry", async () =>
     assert.match(flow.actor, /quota/);
 });
 
+test("two tries used up: the owner must act, not the run quota", async () => {
+    const tried = await getTaskFlow({ task: 702 }, deps(doc([{ task: 702, ...met, loop_run: {
+        outcome: "quota_exhausted", reason: "tried twice without a pull request (the limit per task)", at: SEEN,
+    } }])));
+    const row = tried.tasks[0];
+    assert.deepEqual([row.state, row.stage, row.next_retry], ["waiting", "start", null]);
+    assert.equal(row.blocker, "tried twice without a pull request (the limit per task)");
+    assert.match(row.actor, /^the owner/);
+    assert.deepEqual(tried.summary.waiting_on_owner, [702]);
+    // A daily limit still resets by itself.
+    const daily = await one(702, deps(doc([{ task: 702, ...met, loop_run: { outcome: "quota_exhausted", reason: "4 tasks today (the limit is 4)" } }])));
+    assert.match(daily.flow.actor, /resets by itself/);
+});
+
 test("host offline: waits for the host, since when", async () => {
     const { flow } = await one(703);
     assert.deepEqual([flow.state, flow.stage, flow.blocker, flow.waiting_since], ["waiting", "start", "the Mac did not answer", "2026-12-22T07:00:00.000Z"]);
@@ -96,9 +110,12 @@ test("fix retry: the fix stage applies, counts as a milestone and gives the next
     assert.match(flow.blocker, /attempt 1 of 2/);
     assert.deepEqual([stage("ci").state, stage("ci").blocker], ["failed", "failing checks: test, lint"]);
     assert.equal(flow.milestones.total, 9);
-    // Once the fix job finished, the furthest active stage decides: here the pending review.
+    // Once the fix job finished and the checks still fail, the failed CI decides: a pending review does not override it.
     const repaired = await one(707, deps(doc([{ task: 707, ...FIXTURES[707], fix: { state: "done" } }])));
-    assert.deepEqual([repaired.flow.state, repaired.flow.stage], ["waiting", "review"]);
+    assert.deepEqual([repaired.flow.state, repaired.flow.stage, repaired.flow.blocker], ["failed", "ci", "failing checks: test, lint"]);
+    // A pending review with failed CI and no fix job yet: still the failed CI.
+    const noFix = await one(707, deps(doc([{ task: 707, ...FIXTURES[707], fix: undefined }])));
+    assert.deepEqual([noFix.flow.state, noFix.flow.stage], ["failed", "ci"]);
 });
 
 test("owner decision: waits for the owner on the named decision", async () => {
@@ -181,13 +198,14 @@ test("an observed blocker is not hidden by a blocked task, a finished fix, an un
         ["skipped", "start", "nothing to change", "2026-12-23T02:00:00.000Z"]);
     assert.equal(skipped.flow.milestones.unknown, 6);
     // The loop waits for prerequisites and the prerequisites source was not read: the wait and its blocker stay.
-    const wait = { outcome: "waiting_prerequisites", reason: "waiting on #670", since: "2026-12-21T08:00:00Z" };
+    const wait = { outcome: "waiting_prerequisites", reason: "waiting on #670", since: "2026-12-21T08:00:00Z", next_retry: "2026-12-22T02:00:00Z" };
     const waits = await one(701, deps(doc([{ task: 701, loop_run: wait }], loopOnly)));
     assert.deepEqual([waits.flow.state, waits.flow.stage, waits.flow.blocker, waits.flow.blocker_source, waits.flow.waiting_since],
         ["waiting", "start", "waiting on #670", "loop_runs", "2026-12-21T08:00:00.000Z"]);
     // With the prerequisites read, that stage names the tasks and decides.
     const named = await one(701, deps(doc([{ task: 701, ...FIXTURES[701], loop_run: wait }])));
     assert.deepEqual([named.flow.stage, named.stage("start").state], ["prerequisites", "not_started"]);
+    assert.deepEqual([named.stage("start").waiting_since, named.stage("start").next_retry], ["2026-12-21T08:00:00.000Z", "2026-12-22T02:00:00.000Z"]);
 });
 
 test("one task: what the observations lack is asked of the runner as a dry run, for that task only", async () => {
@@ -228,6 +246,48 @@ test("one task: what the observations lack is asked of the runner as a dry run, 
     await getTaskFlow({}, runner({ outcome: "eligible" }));
     const kept = await one(702, deps(ALL, { askRunner: async (n) => { asked.push(n); return { outcome: "eligible", blocker: "", run: {} }; } }));
     assert.deepEqual([asked, kept.flow.blocker], [[], "4 tasks today (the limit is 4)"]);
+});
+
+test("a task the loop started is not ready: the runner's record of it fills the missing loop history", async () => {
+    const asked: number[] = [];
+    const obs = doc([{ task: 711, ...met }], { prerequisites: read.prerequisites, loop_runs: read.loop_runs });
+    const live = await getTaskFlow({ task: 711 }, deps(obs, {
+        askRunner: async (n) => { asked.push(n); return { outcome: "waiting_pr", blocker: "", run: { pr: PR } }; },
+    }));
+    const row = live.tasks[0];
+    assert.deepEqual(asked, [711]);
+    assert.notEqual(row.state, "ready");
+    assert.deepEqual([row.pr, row.stages!.find((s) => s.stage === "start")!.state, row.stages!.find((s) => s.stage === "pull_request")!.state], [PR, "complete", "complete"]);
+    assert.deepEqual(live.sources.pull_requests, { available: true, observed_at: NOW, reason: "", only_task: 711 });
+    assert.equal(live.sources.loop_runs.only_task, undefined);
+});
+
+test("the Tasks API's dependencies stand in for missing prerequisites, in batches of 100; observed ones win", async () => {
+    const calls: number[][] = [];
+    const lookupTasks = async (numbers: number[]) => {
+        calls.push(numbers);
+        return numbers.map((n) => ({
+            number: n, found: true,
+            blocked_by: n === 12 ? [670] : [],
+            blocked_reasons: n === 13 ? ["waiting for an answer from the owner"] : [],
+        }));
+    };
+    const many = Array.from({ length: 150 }, (_, i) => task(i + 1));
+    const got = await getTaskFlow({ task: 12 }, { env: {}, listTasks: async () => many, lookupTasks, now: () => new Date(NOW) });
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => c.length <= 100));
+    assert.deepEqual(calls.flat().sort((a, b) => a - b), many.map((t) => t.id));
+    assert.deepEqual(got.sources.prerequisites, { available: true, observed_at: NOW, reason: "" });
+    assert.deepEqual([got.tasks[0].state, got.tasks[0].stage, got.tasks[0].blocker], ["waiting", "prerequisites", "waiting on #670 (status unknown)"]);
+    // A task marked blocked: its blocker reasons are shown, not only "marked blocked".
+    const blocked = await getTaskFlow({ task: 13 }, { env: {}, listTasks: async () => [task(13, "blocked")], lookupTasks, now: () => new Date(NOW) });
+    assert.deepEqual([blocked.tasks[0].stage, blocked.tasks[0].blocker], ["done", "the task is marked blocked: waiting for an answer from the owner"]);
+    // The observations give the prerequisites: they win over the Tasks API for that task.
+    const observed = await one(12, deps(doc([{ task: 12, prerequisites: { waiting_on: [] } }]), { lookupTasks }));
+    assert.deepEqual([observed.flow.stage, observed.stage("prerequisites").state], ["start", "complete"]);
+    // A lookup that fails leaves the prerequisites unavailable, as before.
+    const failed = await getTaskFlow({ task: 12 }, { env: {}, listTasks: async () => [task(12)], lookupTasks: async () => { throw new Error("down"); }, now: () => new Date(NOW) });
+    assert.equal(failed.sources.prerequisites.available, false);
 });
 
 test("a reader script is run with --json and nothing else", async () => {

@@ -1,14 +1,11 @@
 import { z } from "zod";
 import type { ToolContext } from "../tool-context.js";
 import { sqliteNow, taskStatusSchema, updateTask } from "../task-state.js";
-import { compareValues, legacyTaskRow, openTaskStore, READER_ID, type TaskRecord, type TaskStore } from "../task-store.js";
+import { compareValues, legacyTaskRow, openReadTaskStore, openTaskStore, type TaskRecord, type TaskStore } from "../task-store.js";
 import { confirm, shown } from "../confirm.js";
 
 const AUTOMATION = "legacy-mcp";
 const CHANNEL = "mcp";
-
-const tokenMissing = (error: unknown): boolean =>
-    error instanceof Error && error.message.startsWith("no token for automation");
 
 type Row = Record<string, any>;
 
@@ -34,12 +31,7 @@ export function registerTasksTools({
      * legacy-mcp token: reads and writes must not go to different workspaces. Write tools never use the reader.
      */
     async function openReadStore(): Promise<TaskStore> {
-        try {
-            return await openStore();
-        } catch (error) {
-            if (!tokenMissing(error)) throw error;
-            return openTaskStore(READER_ID, { channel: CHANNEL });
-        }
+        return openReadTaskStore(AUTOMATION, { channel: CHANNEL });
     }
 
     server.tool(

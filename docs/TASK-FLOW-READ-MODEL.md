@@ -20,7 +20,7 @@ Code: `src/task-flow.ts` (model), `src/tools/task-flow.ts` (tool), `tests/task-f
 |---|---|---|
 | `tasks` | the Tasks API, as `list_tasks` does | task status, title, the `agent:*` tag |
 | `prerequisites`, `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes`, `decisions` | the hub's observations named by `SOLO_AGENT_TASK_FLOW` | everything about the run |
-| `prerequisites`, `loop_runs`, `pull_requests` of one task asked for by number, where the observations did not give them | the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER` (the reader `run_task_now` uses), asked as a dry run | whether the task would start and, if not, why |
+| `prerequisites`, `loop_runs`, `pull_requests` of one task asked for by number, where the observations did not give them (or give no loop record for it) | the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER` (the reader `run_task_now` uses), asked as a dry run | whether the task would start and, if not, why |
 
 ### The runner's dry run (one task)
 
@@ -37,6 +37,9 @@ read as follows, and a source it fills carries `only_task` in `sources`: it was 
 | `waiting_pr`, `already_completed` with a pull request link | `start` complete, the pull request open or merged |
 | anything else, no answer, or the runner not set up | nothing: the sources stay unavailable |
 
+A `quota_exhausted` whose blocker says the task was tried twice without a pull request is not a wait that resets by
+itself: `start` waits for the owner (the task's two tries are used up). A daily limit still resets by itself.
+
 The summary rows of the other tasks are not asked about: without the observations their run stages stay `unknown`.
 `sessions`, `ci`, `reviews`, `fixes` and `decisions` come from the observations only.
 
@@ -47,6 +50,17 @@ Until the hub writes the observations, those sources are reported `available: fa
 `unknown`, except what the runner's dry run gives for one task (below); the task status still comes from the
 Tasks API. Each source is separate, so a partial file gives a
 partial answer.
+
+### The Tasks API's dependencies
+
+With `lookupTasks` (the same lookup as `get_tasks`, batches of at most 100 numbers), each task's `blocked_by` (the
+unfinished tasks it waits for) gives its `prerequisites` where the observations give none; a task the observations
+name keeps its own record. A task marked blocked shows the Tasks API's blocker reasons. When this lookup is read,
+the `prerequisites` source is available (`sources` shows no `only_task`). A lookup that fails leaves the source as
+the observations gave it.
+
+The hub's agent run records (`run_records.py`) are not read here: their outcomes and one record per attempt need a
+mapping that the hub should write as the observations below.
 
 ### Observations (`solo-empire.task-flow-observations.v1`)
 
@@ -122,14 +136,14 @@ Rules:
   (`skipped`, `no_change`) is `skipped` at `start`; a merged pull request with the task not marked done is
   `waiting` at `done`.
 - Otherwise the furthest stage that is running, waiting or failed decides the state. A CI or review failure
-  decides until its own source reports another state: a fix job that is `done` does not clear it. With none, the
+  decides, even over a later waiting review, until its own source reports another state. A fix job that is `running` or `waiting` is the remedy in progress and decides until it is `done`; a `done` fix job does not clear the failure by itself. With none, the
   first `skipped` stage, then `ready` (observed skipped work, with its reason and retry time, and an observed
   ready start are shown even when other sources were not read; `milestones.unknown` counts the stages without
   data), then the first `unknown` stage, then `not_started`.
-- A task marked `blocked` is `waiting` at `done` ("the task is marked blocked") only when no other stage is
+- A task marked `blocked` is `waiting` at `done` ("the task is marked blocked", with the Tasks API's blocker reasons when it gives some) only when no other stage is
   running, waiting or failed; otherwise that stage, with its own blocker and source, decides.
 - A loop outcome `waiting_prerequisites` is `waiting` at `start` with the loop's blocker, unless the
-  `prerequisites` stage was read as waiting: then that stage names the tasks and decides.
+  `prerequisites` stage was read as waiting: then that stage names the tasks and decides. The loop's known `since` and `next_retry` stay on the `start` stage.
 - `ready` only when prerequisites are observed met, the loop source was read and has no run, and the task is `todo`.
 - A stage without an observation is `not_started` when its source was read and `unknown` (blocker `no data: ...`)
   when it was not. Progress is never estimated.
