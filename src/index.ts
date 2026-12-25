@@ -62,6 +62,7 @@ import { registerDeliveryContextTools } from "./tools/delivery-context.js";
 import { registerEmailAccountTools } from "./tools/email-accounts.js";
 import { registerTaskRunTools } from "./tools/task-run.js";
 import { registerTaskFlowTools } from "./tools/task-flow.js";
+import { registerOpenBotTaskTools } from "./tools/openbot-tasks.js";
 
 const toolContext: ToolContext = {
     server,
@@ -90,6 +91,7 @@ registerDeliveryContextTools({ server });
 registerEmailAccountTools({ server });
 registerTaskRunTools({ server });
 registerTaskFlowTools({ server });
+registerOpenBotTaskTools({ server });
 
 // =====================================================
 // START SERVER

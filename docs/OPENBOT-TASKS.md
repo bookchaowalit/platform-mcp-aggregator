@@ -1,0 +1,74 @@
+---
+title: OpenBot task status (get_openbot_tasks)
+status: current
+tags: [mcp, openbot, agent-tasks]
+updated: 2026-12-26
+---
+
+# OpenBot task status
+
+`get_openbot_tasks` shows how the task messages that the owner's own OpenBot connection sent are doing. It is one
+read-only tool on this local stdio server. It starts, stops and sends nothing, and keeps no copy: every answer is read
+from OpenBot when asked. Contract: `solo-empire.openbot-tasks.v1`.
+
+Code: `src/openbot-tasks.ts`, `src/tools/openbot-tasks.ts`, `tests/openbot-tasks.test.ts`.
+
+## How it reaches OpenBot
+
+`SOLO_OPENBOT_BRIDGE` names the hub's OpenBot bridge by absolute path: a stdio MCP program that holds the connection's
+key itself and offers OpenBot's tools with the prefix `openbot.`. This server never sees the key, gives the bridge only
+the usual `HOME`, `PATH` and the like, and calls these three tools and no others:
+
+| OpenBot tool (0.94, MCP server 1.1.0) | Gives |
+|---|---|
+| `list_tasks` (`offset`, `limit`, `query`) | `receipt`, `taskRef`, `agentId`, `state`, `createdAt`, `text` (first 500 characters), newest first |
+| `get_task_result` (`receipt`) | `state`, `answer` (only when completed), `files` |
+| `get_usage` | messages sent in the last hour, active ones, cost, hourly limit |
+
+Who may see what is OpenBot's decision: a connection is given only the messages it sent itself, to agents it may still
+use. Any other receipt answers `not_found`, the same as one that never existed.
+
+## Query
+
+`receipt` (one message, with its answer and files), or `query` (text contains), `limit` (1-50, default 25) and
+`offset`. `overdue_after_minutes` (default 60) sets when an active task counts as old. Unknown fields are refused.
+
+## Answer
+
+`source` says whether OpenBot was read: `code` is `ok`, `not_found`, `access_denied`, `unavailable`, `bad_answer` or
+`not_configured`. When `source.available` is false, the empty list says nothing about OpenBot. `usage` comes with
+the list only. `truncated` is true when there are more rows.
+
+| Field | Meaning |
+|---|---|
+| `state` | OpenBot's own: `queued`, `starting`, `running`, `waiting_for_person`, `completed`, `failed`, `interrupted`, `cancelled`; anything else is `unknown` |
+| `created_at`, `elapsed_seconds` | when it was sent, and how long ago while it is still active |
+| `overdue` | active for longer than `overdue_after_minutes`. Old, not proven stuck: there is no heartbeat to prove it |
+| `last_observed` | when this server read the state |
+| `blocker` | set for `waiting_for_person`; OpenBot gives no other reason |
+| `heartbeat`, `finished_at`, `error` | always null: OpenBot does not give them |
+| `mentioned_tasks` | Empire task numbers the message text calls a task (`task #677`): a mention, not proof |
+| `unknown` | the fields of this row that OpenBot did not give |
+| `evidence` | with `receipt` only: `answer` (at most 2000 characters) and `files` (names, types, sizes) |
+
+Text is cut, and key-like values are removed again after OpenBot's own cleaning.
+
+## With an Empire task
+
+OpenBot has no field for an Empire task, so the text is the only tie: ask with `query: "#677"`, or take a number of
+`mentioned_tasks` to `get_task_flow`, which stays the only read model of agent tasks. A mention after the first 500
+characters is found by `query` but not listed in `mentioned_tasks`.
+
+## What OpenBot 0.94 does not give
+
+Checked on 2026-12-26 against the tool list of the live connection and the tool definitions of the installed release.
+
+| Wanted | Gap |
+|---|---|
+| task events or history | no tool |
+| heartbeat or last activity of a task | no field: a silent `running` task looks the same as a working one |
+| reason of a failure, time it started or ended | kept inside OpenBot, not in any tool's answer |
+| server health | no tool for a task connection; only whether it answers |
+| routines (`list_routines`, `get_routine_result`), workflows (`list_workflows`, `list_workflow_runs`, `get_workflow_result`) | the tools exist, but each comes with its whole permission group, which also runs, stops and changes them. There is no read-only permission, so they are not used |
+| tasks started in OpenBot, by a channel, a routine or another connection | not visible to this connection |
+| the thread of a follow-up message | each message is its own row with its own receipt; the row does not name the first one |
