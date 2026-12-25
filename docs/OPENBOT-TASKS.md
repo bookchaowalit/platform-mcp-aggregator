@@ -68,7 +68,8 @@ what adds to it (`usage`; the send time, agent and text of a `receipt`) 15 more:
 Text is cut, and key-like values are removed again after OpenBot's own cleaning. From the first word that names a
 secret (token, password, API key, credential and the like) to the end, the text is replaced by `[rest redacted]`,
 whatever follows the word. Harmless text is lost too, such as "the token count is 5": read it in OpenBot. A value with
-no such word before it and no known key shape cannot be recognised.
+no such word before it and no known key shape cannot be recognised. This is a second pass on text that OpenBot has
+already cleaned, not a guarantee: a list of names is never complete, so treat the answer as private to the owner.
 
 ## With an Empire task
 
