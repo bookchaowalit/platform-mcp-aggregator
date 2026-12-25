@@ -17,7 +17,17 @@ Code: `src/openbot-tasks.ts`, `src/tools/openbot-tasks.ts`, `tests/openbot-tasks
 
 `SOLO_OPENBOT_BRIDGE` names the hub's OpenBot bridge by absolute path: a stdio MCP program that holds the connection's
 key itself and offers OpenBot's tools with the prefix `openbot.`. This server never sees the key, gives the bridge only
-the usual `HOME`, `PATH` and the like, and calls these three tools and no others:
+the usual `HOME`, `PATH` and the like, and calls the three tools below and no others.
+
+The file must be on the machine that runs this server. On the host of OpenBot, name the bridge itself (a `.py` file is
+run with `python3`). On another machine, name a small launcher (mode 700) that starts it there; it takes no arguments:
+
+```sh
+#!/bin/sh
+exec ssh -T -o BatchMode=yes <openbot-host> 'python3 <path of the bridge on that host>'
+```
+
+The variable takes a file only, never a command line, so nothing in it is read by a shell. The three tools:
 
 | OpenBot tool (0.94, MCP server 1.1.0) | Gives |
 |---|---|
