@@ -60,8 +60,10 @@ test("dependencies: the task waits on its prerequisites, named with their own st
     assert.deepEqual([flow.state, flow.stage, flow.blocker_source], ["waiting", "prerequisites", "prerequisites"]);
     assert.equal(flow.blocker, "waiting on #670 (in_progress), #664 (status unknown)");
     assert.equal(flow.actor, "tasks #670, #664");
-    assert.equal(stage("start").state, "not_started");
-    assert.deepEqual(flow.milestones, { completed: 0, total: 8, unknown: 0 });
+    // No run of the task in the run records: unknown with the window as its reason, never not_started.
+    assert.equal(stage("start").state, "unknown");
+    assert.match(stage("start").blocker, /last 7 days/);
+    assert.deepEqual(flow.milestones, { completed: 0, total: 8, unknown: 6 });
 });
 
 test("quota: the runner's wait for the run quota is waiting, with its reason and that it resets by itself", async () => {
@@ -95,6 +97,8 @@ test("stalled session: the owner must act; the session is the one the run record
     assert.deepEqual([flow.state, flow.stage, flow.session_id, flow.waiting_on_owner], ["waiting", "session", SESSION, true]);
     assert.equal(flow.blocker, "its job is alive, but no activity was seen for 25 min");
     assert.equal(stage("start").state, "running");
+    // The stalled session's wait began at its last activity, which the run record states.
+    assert.equal(flow.waiting_since, new Date(1798165090 * 1000).toISOString());
     // The run does not say whether a pull request exists: that stays unknown, not not_started.
     assert.equal(stage("pull_request").state, "unknown");
 });
@@ -137,9 +141,12 @@ test("completion: only the task's own status done completes the flow", async () 
     assert.match(notDone.flow.blocker, /merged and the task is not marked done/);
 });
 
-test("ready: prerequisites met, the run records have no run of the task, and the task is todo", async () => {
+test("no record is not ready: an empty run history leaves the start unknown; only the runner's eligible answer makes it ready", async () => {
     const { flow } = await one(711);
-    assert.deepEqual([flow.state, flow.stage], ["ready", "start"]);
+    assert.deepEqual([flow.state, flow.stage], ["unknown", "start"]);
+    assert.match(flow.blocker, /last 7 days/);
+    const eligible = await getTaskFlow({ task: 711 }, deps([], { askRunner: async () => ({ outcome: "eligible", blocker: "", run: {} }) }));
+    assert.deepEqual([eligible.tasks[0].state, eligible.tasks[0].stage], ["ready", "start"]);
 });
 
 test("unavailable data is shown as unknown with the reason, never as progress", async () => {
@@ -294,7 +301,7 @@ test("summary covers all agent tasks; filters and paging bound the rows", async 
     const all = await getTaskFlow({}, deps(runs));
     assert.equal(all.schema, TASK_FLOW_SCHEMA);
     assert.equal(all.summary.tasks, 11);
-    assert.deepEqual(all.summary.by_state, { not_started: 0, ready: 3, running: 2, waiting: 4, failed: 1, skipped: 0, complete: 1, unknown: 0 });
+    assert.deepEqual(all.summary.by_state, { not_started: 0, ready: 0, running: 2, waiting: 4, failed: 1, skipped: 0, complete: 1, unknown: 3 });
     assert.deepEqual(all.summary.waiting_on_owner, [704]);
     assert.ok(all.tasks.every((t) => t.stages === undefined));
     const by = async (query: Record<string, unknown>) => (await getTaskFlow(query, deps(runs))).tasks.map((t) => t.task);
@@ -368,7 +375,7 @@ test("get_task_flow is a read-only tool that returns the same model", async () =
     assert.deepEqual([tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint], [true, false]);
     const result = await client.callTool({ name: "get_task_flow", arguments: { task: 706 } });
     const data = result.structuredContent as { tasks: Array<{ task: number; stage: string; stages: unknown[] }> };
-    assert.deepEqual([data.tasks[0].task, data.tasks[0].stage, data.tasks[0].stages.length], [706, "review", 9]);
+    assert.deepEqual([data.tasks[0].task, data.tasks[0].stage, data.tasks[0].stages.length], [706, "review", 10]);
     const refused = await client.callTool({ name: "get_task_flow", arguments: { state: "done" } });
     assert.equal(refused.isError, true);
     await Promise.all([client.close(), server.close()]);

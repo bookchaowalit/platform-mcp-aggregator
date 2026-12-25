@@ -28,17 +28,23 @@ export const RUN_RECORDS_SCHEMA = "solo-empire.agent-run.v1";
 export const STATES = ["not_started", "ready", "running", "waiting", "failed", "skipped", "complete", "unknown"] as const;
 export type State = (typeof STATES)[number];
 /** Milestones in flow order. `fix` applies only to a task whose newest run is a fix run. */
-export const STAGES = ["prerequisites", "start", "session", "pull_request", "ci", "review", "fix", "merge", "done"] as const;
+export const STAGES = ["prerequisites", "start", "session", "pull_request", "ci", "review", "fix", "owner_decision", "merge", "done"] as const;
 export type StageName = (typeof STAGES)[number];
 /** The read sources: `tasks` and `prerequisites` come from the Tasks API, the rest from the run records. */
-export const SOURCES = ["tasks", "prerequisites", "loop_runs", "sessions", "pull_requests", "ci", "reviews", "fixes"] as const;
+export const SOURCES = ["tasks", "prerequisites", "loop_runs", "sessions", "pull_requests", "ci", "reviews", "fixes", "decisions"] as const;
 export type SourceName = (typeof SOURCES)[number];
 const STAGE_SOURCE: Record<StageName, SourceName> = {
     prerequisites: "prerequisites", start: "loop_runs", session: "sessions", pull_request: "pull_requests", ci: "ci",
-    review: "reviews", fix: "fixes", merge: "pull_requests", done: "tasks",
+    review: "reviews", fix: "fixes", owner_decision: "decisions", merge: "pull_requests", done: "tasks",
 };
 /** The sources a run record gives: a read of the run records makes these readable, and no other source. */
 const RUN_SOURCES: readonly SourceName[] = ["loop_runs", "sessions", "pull_requests", "ci", "reviews", "fixes"];
+/** No source gives owner decisions to this server yet: the stage says so instead of being guessed. */
+const DECISIONS_REASON = "no source gives decisions to this server yet";
+/** What an absent run record means: the window the run records cover, not a proof that the task has no run. */
+const NO_RUN_REASON = "no run of this task in the run records: they cover the last 7 days, this host only, and at most 500 records";
+/** The runner's dry-run answers that replace an ended run's start (a live run or an open pull request decides over the runner). */
+const RUNNER_REPLACES = ["quota_exhausted", "blocked", "runner_paused", "waiting_prerequisites", "eligible"];
 
 export type Evidence = { label: string; ref: string };
 export type Stage = {
@@ -52,6 +58,10 @@ export type Stage = {
     /** true when the owner must act for this stage to move: set where the stage is made, never read from `actor`. */
     owner_action: boolean;
     last_observed: string | null;
+    /** When the wait began, only where a run record states it (the run's end, or a stalled session's last activity); else null. */
+    waiting_since: string | null;
+    /** The run this stage replaced: an earlier ended run whose start the runner's current answer decides over; else null. */
+    earlier_run: string | null;
     evidence: Evidence[];
 };
 export type TaskFlow = {
@@ -67,6 +77,9 @@ export type TaskFlow = {
     /** true when the owner must act next (see `Stage.owner_action`). */
     waiting_on_owner: boolean;
     last_observed: string | null;
+    /** No source gives a retry time (run records and the runner's dry run do not state one): always null. */
+    next_retry: string | null;
+    waiting_since: string | null;
     milestones: { completed: number; total: number; unknown: number };
     run_id: string | null;
     session_id: string | null;
@@ -191,6 +204,8 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const waiting = state === "waiting_ci" || state === "waiting_review";
     // A live job is queued, starting, working or stale, whatever its phase: a job that is checking and pushing is live too.
     const live = state === "queued" || state === "starting" || state === "working" || state === "stale";
+    // The run's end is when a wait began (the agent stopped and CI or review or merge is waited for), only where it is stated.
+    const endedAt = secTime(run.ended);
     const obs: Record<string, unknown> = {};
     if (run.kind === "fix") {
         const fixState = live ? "running" : waiting || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
@@ -200,7 +215,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : waiting ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed };
+        obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed, earlier_run: null };
     }
     const native = !!(remote.session || remote.session_id || link(remote.url));
     if (native) {
@@ -221,20 +236,21 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
             : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
             : waiting ? "open" : state === "complete" ? "merged" : "unknown";
-        obs.pr = { url, state: prState, reason, observed_at: observed };
+        obs.pr = { url, state: prState, reason, since: prState === "open" ? endedAt : null, observed_at: observed };
         // CI is read only while the pull request is open: a merged one's old failed check is not the flow's blocker.
         if (prState === "open" && (pn || state === "waiting_ci")) {
             const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
                 // An empty or unknown answer from GitHub never erases the wait the hub's state names.
                 : state === "waiting_ci" ? "pending" : "unknown";
             const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
-            obs.ci = { state: ci, failing, reason: ci === "pending" ? reason : "", url, observed_at: observed };
+            obs.ci = { state: ci, failing, reason: ci === "pending" ? reason : "", url, since: ci === "pending" ? endedAt : null, observed_at: observed };
         }
         const decision = pn && typeof pn.review === "string" ? pn.review : "";
         const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
         const review = decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
             : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
-        obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url, observed_at: observed };
+        obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
+            since: review === "pending" ? endedAt : null, observed_at: observed };
     }
     return obs;
 }
@@ -301,8 +317,9 @@ export async function readObservations(deps: FlowDeps = {}): Promise<Observation
     const status: SourceStatus = runs?.status ?? {
         available: false, observed_at: null, reason: "the hub's run records are not set up for this server (SOLO_AGENT_RUN_RECORDS)",
     };
-    const sources = Object.fromEntries(SOURCES.map((s): [SourceName, SourceStatus] => [s, RUN_SOURCES.includes(s)
-        ? status : { available: false, observed_at: null, reason: "the Tasks API gives this per task" }])) as Record<SourceName, SourceStatus>;
+    const sources = Object.fromEntries(SOURCES.map((s): [SourceName, SourceStatus] => [s, s === "decisions"
+        ? { available: false, observed_at: null, reason: DECISIONS_REASON }
+        : RUN_SOURCES.includes(s) ? status : { available: false, observed_at: null, reason: "the Tasks API gives this per task" }])) as Record<SourceName, SourceStatus>;
     const tasks = new Map<number, Record<string, unknown>>();
     const covered = new Map<number, Partial<Record<SourceName, SourceStatus>>>();
     if (runs?.status.available) {
@@ -326,7 +343,7 @@ export function runnerObservation(answer: RunnerAnswer, at: string): { obs: Reco
     switch (answer.outcome) {
         // Every check of a real run passed: the prerequisites are met and the loop has no run for the task.
         case "eligible":
-            return { obs: { prerequisites: { waiting_on: [], observed_at: at } }, read: ["prerequisites", "loop_runs"] };
+            return { obs: { prerequisites: { waiting_on: [], observed_at: at }, loop_run: loop("eligible") }, read: ["prerequisites", "loop_runs"] };
         case "waiting_prerequisites": {
             // Only a whole, valid list names the tasks: a longer or malformed one is not cut, the runner's blocker stands.
             const given = Array.isArray(answer.waiting_on) ? answer.waiting_on : [];
@@ -364,14 +381,17 @@ const SOURCE_RECORD: Partial<Record<SourceName, string>> = { prerequisites: "pre
 
 // ---------- the read model ----------
 
-type StageFacts = { state: State; blocker?: string; actor?: string; owner?: boolean; last_observed?: string | null; applicable?: boolean; evidence?: Array<[string, unknown]> };
+type StageFacts = {
+    state: State; blocker?: string; actor?: string; owner?: boolean; last_observed?: string | null; applicable?: boolean;
+    since?: string | null; earlier_run?: string | null; evidence?: Array<[string, unknown]>;
+};
 
 function stage(name: StageName, facts: StageFacts): Stage {
     const evidence = (facts.evidence ?? []).map(([label, ref]) => ({ label, ref: link(ref) })).filter((e) => e.ref);
     return {
         stage: name, state: facts.state, applicable: facts.applicable ?? true, source: STAGE_SOURCE[name],
         blocker: clean(facts.blocker), actor: clean(facts.actor, 120), owner_action: facts.owner === true,
-        last_observed: facts.last_observed ?? null, evidence,
+        last_observed: facts.last_observed ?? null, waiting_since: facts.since ?? null, earlier_run: facts.earlier_run ?? null, evidence,
     };
 }
 
@@ -384,11 +404,11 @@ export function buildStages(
     statusOf: (n: number) => string | undefined = () => undefined,
 ): Stage[] {
     const o = obs ?? {};
-    /** The state of a stage nothing was observed for: not_started only when its source was read, else unknown. */
+    /** Nothing observed for this stage: unknown, with the reason. An absent record is never a proof that nothing started. */
     const absent = (name: StageName, applicable = true): Stage => {
         const src = sources[STAGE_SOURCE[name]];
         return stage(name, src.available
-            ? { state: "not_started", applicable, last_observed: src.observed_at }
+            ? { state: "unknown", applicable, blocker: name === "prerequisites" ? "the Tasks API gave no dependency answer for this task" : NO_RUN_REASON }
             : { state: "unknown", applicable, blocker: `no data: ${src.reason}` });
     };
     const seen = (r: Record<string, unknown>, name: StageName) => time(r.observed_at) ?? sources[STAGE_SOURCE[name]].observed_at;
@@ -408,20 +428,20 @@ export function buildStages(
             }
             : { state: "complete", last_observed: seen(pre, "prerequisites") }));
     }
-    const prerequisitesMet = out[0].state === "complete";
 
     const loop = rec(o.loop_run);
-    if (!loop) {
-        const none = absent("start");
-        // Ready is a fact, not a guess: prerequisites are met, the run records were read and have no run for the task, the task is still todo.
-        out.push(none.state === "not_started" && prerequisitesMet && task?.status === "todo" ? { ...none, state: "ready", actor: "the agent-tasks loop" } : none);
-    } else {
+    if (!loop) out.push(absent("start"));
+    else {
         const outcome = typeof loop.outcome === "string" ? loop.outcome : "";
         const reason = clean(loop.reason);
-        const common = { last_observed: seen(loop, "start") };
+        const common = { last_observed: seen(loop, "start"), earlier_run: id(loop.earlier_run) };
         const waitFor = (actor: string, fallback: string, owner = false): StageFacts => ({ ...common, state: "waiting", actor, blocker: reason || fallback, owner });
         const facts: StageFacts =
             outcome === "opened" || outcome === "met_already" ? { ...common, state: "complete" }
+            // The runner says the task may start now: ready, when it is still todo (the only source that makes a start ready).
+            : outcome === "eligible" ? (task?.status === "todo"
+                ? { ...common, state: "ready", actor: "the agent-tasks loop" }
+                : { ...common, state: "unknown", blocker: "the runner says the task is eligible, but it is not todo" })
             // The run is already going (a queued or live job): the start is running, not done.
             : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
             : outcome === "waiting_pr" ? waitFor("the pull request (checks, review or merge)", "the pull request is waiting for checks, review or merge")
@@ -452,7 +472,7 @@ export function buildStages(
             : s === "ended" ? { ...common, state: "complete" }
             : s === "failed" ? { ...common, state: "failed", blocker: reason || "the agent session failed", actor: "the agent-tasks loop (next run) or the owner" }
             : s === "stalled" ? {
-                ...common, state: "waiting", actor: "the owner or the loop must restart the session", owner: true,
+                ...common, state: "waiting", actor: "the owner or the loop must restart the session", owner: true, since: last,
                 blocker: reason || `the agent session is stalled: no activity ${last ? `since ${last}` : "on record"}`,
             }
             : { ...common, state: "unknown", blocker: reason || "the session source reported a state this read model does not know" }));
@@ -477,7 +497,7 @@ export function buildStages(
         const common = { last_observed: seen(ci, "ci"), evidence: [["checks", ci.url]] as Array<[string, unknown]> };
         out.push(stage("ci",
             ci.state === "passed" ? { ...common, state: "complete" }
-            : ci.state === "pending" ? { ...common, state: "waiting", blocker: reason || "CI checks are still running", actor: "CI" }
+            : ci.state === "pending" ? { ...common, state: "waiting", blocker: reason || "CI checks are still running", actor: "CI", since: time(ci.since) }
             : ci.state === "failed" ? { ...common, state: "failed", blocker: failing.length ? `failing checks: ${failing.join(", ")}` : "CI checks failed", actor: "the fix job or the owner" }
             : { ...common, state: "unknown", blocker: "the CI source reported a state this read model does not know" }));
     }
@@ -489,13 +509,13 @@ export function buildStages(
         const common = { last_observed: seen(review, "review"), evidence: [["review", review.url]] as Array<[string, unknown]> };
         out.push(stage("review",
             review.state === "passed" ? { ...common, state: "complete" }
-            : review.state === "pending" ? { ...common, state: "waiting", blocker: reason || "the review has not run yet", actor: "the reviewer" }
+            : review.state === "pending" ? { ...common, state: "waiting", blocker: reason || "the review has not run yet", actor: "the reviewer", since: time(review.since) }
             : review.state === "findings" ? { ...common, state: "failed", blocker: reason || "the review found something to fix", actor: "the fix job or the owner" }
             : { ...common, state: "unknown", blocker: "the review source reported a state this read model does not know" }));
     }
 
     const fix = rec(o.fix);
-    if (!fix) out.push({ ...absent("fix", false), blocker: sources.fixes.available ? "" : `no data: ${sources.fixes.reason}` });
+    if (!fix) out.push(stage("fix", { state: "unknown", applicable: false, blocker: sources.fixes.available ? "the newest run of this task is not a fix run" : `no data: ${sources.fixes.reason}` }));
     else {
         const reason = clean(fix.reason);
         const common = { last_observed: seen(fix, "fix") };
@@ -506,11 +526,17 @@ export function buildStages(
             : { ...common, state: "unknown", blocker: "the fix source reported a state this read model does not know" }));
     }
 
+    // No source gives owner decisions to this server: the stage says so, applies to nothing, and decides nothing.
+    out.push(stage("owner_decision", { state: "unknown", applicable: false, blocker: DECISIONS_REASON }));
+    // An open pull request waits for merge only when its CI passed and its review is approved.
+    const approvedAndPassed = out.find((s) => s.stage === "ci")?.state === "complete" && out.find((s) => s.stage === "review")?.state === "complete";
     if (!pr) out.push(absent("merge"));
     else {
         out.push(stage("merge",
             prState === "merged" ? { state: "complete", last_observed: seen(pr, "merge"), evidence: prLink }
-            : prState === "open" ? { state: "not_started", last_observed: seen(pr, "merge"), evidence: prLink }
+            : prState === "open" ? (approvedAndPassed
+                ? { state: "waiting", blocker: clean(pr.reason) || "the pull request is approved and its checks passed; it waits to be merged", actor: "the merge job or the owner", since: time(pr.since), last_observed: seen(pr, "merge"), evidence: prLink }
+                : { state: "not_started", last_observed: seen(pr, "merge"), evidence: prLink })
             : prState === "closed" ? { state: "skipped", blocker: "the pull request was closed without merging", last_observed: seen(pr, "merge"), evidence: prLink }
             : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink }));
     }
@@ -564,6 +590,7 @@ export function buildTaskFlow(
         stage: current?.stage ?? null, blocker: current?.blocker ?? "", blocker_source: current?.blocker ? current.source : null,
         actor: current?.actor ?? "", waiting_on_owner: current?.owner_action ?? false,
         last_observed: observed[observed.length - 1] ?? null,
+        waiting_since: current?.waiting_since ?? null, next_retry: null,
         // Counted, never estimated: stages that are complete out of the stages that apply; unknown ones are named apart.
         milestones: {
             completed: applicable.filter((s) => s.state === "complete").length, total: applicable.length,
@@ -652,8 +679,13 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
     // read as ready when the loop has started it. It is read for this task only, so the other tasks keep the sources as they were.
     let askedObs = query.task === undefined ? undefined : withDependencies(query.task, observations.tasks.get(query.task));
     let askedSources = query.task === undefined ? sources : sourcesOf(query.task);
+    // A run that is live now, or whose pull request is open, decides over the runner; an ended run's start is the runner's to replace.
+    const unit = query.task === undefined ? undefined : observations.tasks.get(query.task);
+    const liveNow = rec(unit?.loop_run)?.outcome === "already_running";
+    const openPr = rec(unit?.pr)?.state === "open";
+    const endedRun = unit !== undefined && rec(unit.loop_run) !== undefined && !liveNow && !openPr;
     if (query.task !== undefined && deps.askRunner
-        && (["prerequisites", "loop_runs", "pull_requests"] as const).some((s) => !askedSources[s].available || askedObs?.[SOURCE_RECORD[s]!] === undefined)) {
+        && (endedRun || (["prerequisites", "loop_runs", "pull_requests"] as const).some((s) => !askedSources[s].available || askedObs?.[SOURCE_RECORD[s]!] === undefined))) {
         try {
             const live = runnerObservation(await deps.askRunner(query.task), now);
             // Only what the observations did not give this task is filled in.
@@ -662,6 +694,13 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
                 askedSources = { ...askedSources, ...Object.fromEntries(missing.filter((s) => !askedSources[s].available)
                     .map((s) => [s, { available: true, observed_at: now, reason: "", only_task: query.task }])) };
                 askedObs = { ...askedObs, ...Object.fromEntries(missing.map((s) => [SOURCE_RECORD[s]!, live.obs[SOURCE_RECORD[s]!]])) };
+            }
+            // An ended run's start is replaced by the runner's current answer; the earlier run stays visible as `earlier_run`.
+            const answer = rec(live.obs.loop_run);
+            if (endedRun && answer && RUNNER_REPLACES.includes(String(answer.outcome))) {
+                // The earlier run's session, CI, review and fix stop deciding: they are not the present run's.
+                const kept = Object.fromEntries(Object.entries(askedObs ?? {}).filter(([k]) => !["session", "ci", "review", "fix"].includes(k)));
+                askedObs = { ...kept, loop_run: { ...answer, earlier_run: id(rec(unit?.loop_run)?.run_id) } };
             }
         } catch {
             // The runner could not be asked: the sources stay as the run records and the Tasks API gave them.

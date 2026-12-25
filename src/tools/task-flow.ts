@@ -18,9 +18,10 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
         description: "Where each of the owner's agent tasks stands and what blocks it (read only; starts and changes nothing). "
             + "Without a task: a summary of all tasks (counts by state, the tasks waiting on the owner) and one row per task, "
             + "filtered by state, stage, waiting_on_owner, run_id, session_id or pr, paged with limit and offset. With a task "
-            + "number: also every stage (prerequisites, start, session, pull_request, ci, review, fix, merge, "
+            + "number: also every stage (prerequisites, start, session, pull_request, ci, review, fix, owner_decision, merge, "
             + "done) with its state (not_started, ready, running, waiting, failed, skipped, complete, unknown), exact blocker "
-            + "and its source, who must act, last_observed and evidence. milestones counts "
+            + "and its source, who must act, waiting_since, last_observed, earlier_run and evidence; next_retry is null when "
+            + "no source gives one. milestones counts "
             + "completed stages of those that apply. unknown means the data was not available (see sources): report it as "
             + "unknown, never as progress. A loop run that exited cleanly is not a finished task; only state complete is.",
         inputSchema: taskFlowInputSchema,
