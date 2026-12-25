@@ -37,7 +37,8 @@ read as follows, and a source it fills carries `only_task` in `sources`: it was 
 | `blocked` without a pull request link | `start` waiting with the runner's blocker |
 | `blocked` with a pull request link | `start` waiting with the runner's blocker; the link is kept, and `pull_request` is unknown (closed only when a source says CLOSED) |
 | `already_running` | `start` running (the run is already going; not a completed start) |
-| `waiting_pr`, `already_completed` with a pull request link | `start` complete, the pull request open or merged |
+| `waiting_pr` | `start` waiting with the runner's blocker; the pull request open (its link is kept) |
+| `already_completed` with a pull request link | `start` complete, the pull request merged |
 | anything else, no answer, or the runner not set up | nothing: the sources stay unavailable |
 
 A `quota_exhausted` whose blocker says the task was tried twice without a pull request is not a wait that resets by
@@ -51,20 +52,23 @@ no shell) or to a `.json` copy of its output. Only records with the run schema a
 unit: its `task_number`, or for a fix run the branch `agents/task-t<number>` when that is empty. The unit says only what
 its own fields say:
 
-- start: `queued` = running; `starting`, `working`, `stale` = started; `waiting_ci`, `waiting_review` = opened; `complete` =
-  opened; `failed` = failed; any other state = unknown.
+- start: `queued`, or `starting`/`working`/`stale` with a `phase` of `starting` or `working` = running (a job still working);
+  other `starting`/`working`/`stale` = started; `waiting_ci`, `waiting_review` = opened; `complete` = opened; `failed` = failed;
+  any other state = unknown.
 - session: only with a native link or id (`remote.session` or `remote.url`). Otherwise unknown, with the record's
   `remote.why` as the blocker (queued jobs and headless runs). Running = `phase` `starting` or `working`; finished = `phase`
   `checking` or `ended`, or `ended` set; `stale` = stalled; `failed` = failed; an unknown state = unknown.
 - pull request: `pr_now.state` (OPEN, MERGED, CLOSED) when GitHub was asked; without it, `waiting_*` = open and `complete` =
-  merged; otherwise unknown. Only an explicit CLOSED is closed.
+  merged; otherwise unknown. Only an explicit CLOSED is closed. A MERGED pull request of a run the hub does not call `complete`
+  is unknown, with the hub's `state_note` as the blocker, and so is its merge.
 - CI: `pr_now.ci` while the pull request is open.
 - review: `pr_now.review`: `CHANGES_REQUESTED` = failed, `APPROVED` = complete, `REVIEW_REQUIRED` = waiting, anything else
   or absent = unknown. The pull request's link is the evidence.
 - fix (fix runs): running, done (waiting or complete), failed, or unknown.
 
 A snapshot's run records join the unit only with the same run id or the same pull request URL. Otherwise the newer one
-(by its time) stands alone and the other is dropped. Prerequisites and owner decisions always come from the snapshot.
+(by its time) stands alone and the other is dropped. After a join, stage by stage: a known value beats an unknown one, of two
+known values the newer (by its own time) wins, and an unknown never erases a known one. Prerequisites and owner decisions always come from the snapshot.
 
 Availability is per task. A task with a run unit reads its run sources from that unit only: a source the unit does not
 say is unknown for that task, never `not_started`. A task without a run unit keeps the snapshot's status, as without the
@@ -80,6 +84,9 @@ Tasks API. Each source is separate, so a partial file gives a
 partial answer.
 
 ### Owner queue
+
+`waiting_on_owner` is true when any open stage (waiting, failed or running) carries the owner's action: that stage is the one shown
+as deciding, and it wins over a failed CI or review. A failed CI or review decides only when no such stage exists.
 
 `waiting_on_owner` is set only where a stage is made with the owner as its actor (a waiting hold, a waiting session, a rejected
 or failed decision, a runner pause or a blocked task, a fix job that failed, a closed pull request). A skipped task for the loop to

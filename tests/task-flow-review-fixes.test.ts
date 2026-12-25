@@ -250,3 +250,93 @@ test("first unknown: a stage with no data (prerequisites) does not hide a known 
     const fifteen = (await getTaskFlow({ task: 15 }, d)).tasks[0];
     assert.deepEqual([fifteen.state, fifteen.stage], ["running", "session"]);
 });
+
+test("point 1: a working headless run is a running start; its session stays unknown with the record's why", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(20, "in_progress"), task(21, "in_progress")],
+        exec: async () => runList([
+            run({ task_number: 20, state: "working", phase: "working", remote: { available: false, why: "headless run: no session" } }),
+            run({ task_number: 21, state: "failed", phase: "ended", detail: "the agent changed nothing", remote: { available: false, why: "headless run: no session" } }),
+        ]),
+    };
+    const twenty = (await getTaskFlow({ task: 20 }, d)).tasks[0];
+    assert.deepEqual([twenty.state, twenty.stage], ["running", "start"]);
+    const session = twenty.stages!.find((s) => s.stage === "session")!;
+    assert.deepEqual([session.state, session.blocker], ["unknown", "headless run: no session"]);
+    // A run whose phase has ended is not running.
+    const twentyOne = (await getTaskFlow({ task: 21 }, d)).tasks[0];
+    assert.notEqual(twentyOne.stages!.find((s) => s.stage === "start")!.state, "running");
+});
+
+test("point 2: a merged pull request is a completed merge only when the hub says the run is complete", async () => {
+    const merged = { state: "MERGED", ci: "passed", failing: [], review: "", head: "abc", checked: 1798166000 };
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(22, "in_progress"), task(28, "in_progress")],
+        exec: async () => runList([
+            run({ task_number: 22, state: "unknown", state_note: "the pushed commit is not in the merged pull request", pr: PR, pr_now: merged }),
+            run({ task_number: 28, state: "complete", phase: "ended", pr: PR, pr_now: merged, commit: "abc" }),
+        ]),
+    };
+    const twentyTwo = (await getTaskFlow({ task: 22 }, d)).tasks[0];
+    const merge = twentyTwo.stages!.find((s) => s.stage === "merge")!;
+    assert.deepEqual([merge.state, merge.blocker, twentyTwo.pr], ["unknown", "the pushed commit is not in the merged pull request", PR]);
+    // Guard: a run the hub calls complete has a completed merge.
+    const twentyEight = (await getTaskFlow({ task: 28 }, d)).tasks[0];
+    assert.equal(twentyEight.stages!.find((s) => s.stage === "merge")!.state, "complete");
+});
+
+test("point 3: after a join on the same run, a known value beats an unknown one and the newer of two known values wins", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json", SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true,
+        now: () => new Date(NOW), listTasks: async () => [task(23, "in_progress"), task(24, "in_progress")],
+        readFile: () => snapshot([
+            { task: 23, loop_run: { run_id: "r23", outcome: "opened", observed_at: "2026-12-25T09:00:00.000Z" },
+                pr: { url: PR, state: "open", observed_at: "2026-12-25T09:00:00.000Z" } },
+            { task: 24, loop_run: { run_id: "r24", outcome: "opened", observed_at: "2026-12-24T00:00:00.000Z" },
+                pr: { url: PR, state: "open", observed_at: "2026-12-24T00:00:00.000Z" } },
+        ]),
+        exec: async () => runList([
+            run({ run_id: "r23", task_number: 23, state: "unknown", state_note: "its job is gone", pr: PR }),
+            run({ run_id: "r24", task_number: 24, state: "complete", phase: "ended", pr: PR,
+                pr_now: { state: "MERGED", ci: "passed", failing: [], review: "", head: "abc", checked: 1798166000 }, commit: "abc" }),
+        ]),
+    };
+    const twentyThree = (await getTaskFlow({ task: 23 }, d)).tasks[0];
+    assert.deepEqual([twentyThree.stages!.find((s) => s.stage === "start")!.state, twentyThree.stages!.find((s) => s.stage === "pull_request")!.state, twentyThree.pr],
+        ["complete", "complete", PR]);
+    // The run record is newer than the snapshot's open pull request, so its merged state wins.
+    const twentyFour = (await getTaskFlow({ task: 24 }, d)).tasks[0];
+    assert.equal(twentyFour.stages!.find((s) => s.stage === "merge")!.state, "complete");
+});
+
+test("point 4: a runner's waiting_pr is a waiting start with its blocker and the pull request link", async () => {
+    const d: FlowDeps = {
+        env: {}, now: () => new Date(NOW), listTasks: async () => [task(25, "in_progress")],
+        askRunner: async () => ({ outcome: "waiting_pr", blocker: "the pull request waits for checks", run: { pr: PR } }),
+    };
+    const got = (await getTaskFlow({ task: 25 }, d)).tasks[0];
+    assert.deepEqual([got.state, got.stage, got.blocker, got.pr], ["waiting", "start", "the pull request waits for checks", PR]);
+});
+
+test("point 5: an open owner stage (a failed last fix, a pending decision) decides over a failed CI", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(26, "in_progress"), task(27, "in_progress")],
+        readFile: () => snapshot([
+            { task: 26, loop_run: { run_id: "r26", outcome: "opened" }, session: { state: "ended" }, pr: { url: PR, state: "open" },
+                ci: { state: "failed", failing: ["test"] }, fix: { state: "failed", reason: "the fix job could not fix it", attempts: 2, max: 2 } },
+            { task: 27, loop_run: { run_id: "r27", outcome: "opened" }, session: { state: "ended" }, pr: { url: PR, state: "open" },
+                ci: { state: "failed", failing: ["lint"] }, decision: { id: 41, state: "waiting", title: "Deploy the price change" } },
+        ]),
+    };
+    const twentySix = (await getTaskFlow({ task: 26 }, d)).tasks[0];
+    assert.deepEqual([twentySix.state, twentySix.stage, twentySix.waiting_on_owner], ["failed", "fix", true]);
+    const twentySeven = (await getTaskFlow({ task: 27 }, d)).tasks[0];
+    assert.deepEqual([twentySeven.stage, twentySeven.waiting_on_owner], ["owner_decision", true]);
+    // Without an owner stage, a failed CI still decides and is not the owner's.
+    const plain: FlowDeps = { ...d, readFile: () => snapshot([{ task: 26, loop_run: { run_id: "r26", outcome: "opened" }, session: { state: "ended" }, pr: { url: PR, state: "open" }, ci: { state: "failed", failing: ["test"] } }]) };
+    const ci = (await getTaskFlow({ task: 26 }, plain)).tasks[0];
+    assert.deepEqual([ci.stage, ci.waiting_on_owner], ["ci", false]);
+});

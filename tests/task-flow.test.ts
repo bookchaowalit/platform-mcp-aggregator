@@ -257,7 +257,8 @@ test("a task the loop started is not ready: the runner's record of it fills the 
     const row = live.tasks[0];
     assert.deepEqual(asked, [711]);
     assert.notEqual(row.state, "ready");
-    assert.deepEqual([row.pr, row.stages!.find((s) => s.stage === "start")!.state, row.stages!.find((s) => s.stage === "pull_request")!.state], [PR, "complete", "complete"]);
+    // The runner says the pull request waits for checks, review or merge: the start is waiting, not complete, and the task is waiting.
+    assert.deepEqual([row.pr, row.stages!.find((s) => s.stage === "start")!.state, row.stages!.find((s) => s.stage === "pull_request")!.state, row.state], [PR, "waiting", "complete", "waiting"]);
     assert.deepEqual(live.sources.pull_requests, { available: true, observed_at: NOW, reason: "", only_task: 711 });
     assert.equal(live.sources.loop_runs.only_task, undefined);
 });

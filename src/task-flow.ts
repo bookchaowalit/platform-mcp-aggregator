@@ -251,7 +251,9 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         const fixState = alive ? "running" : waiting || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
         obs.fix = { run_id: run.run_id, state: fixState, reason, observed_at: observed };
     } else {
-        const outcome = state === "queued" ? "already_running"
+        // A job its own phase says is still working runs its start; the start completes once the phase has moved past working.
+        const working = (state === "starting" || state === "working" || state === "stale") && (phase === "starting" || phase === "working");
+        const outcome = state === "queued" || working ? "already_running"
             : state === "starting" || state === "working" || state === "stale" ? "started"
             : waiting ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
@@ -271,9 +273,11 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         obs.session = { state: "unknown", reason: clean(remote.why) || "the run has no agent session to read", observed_at: observed };
     }
     if (url) {
-        const prState = pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
+        // A merge counts only when the hub says the run is complete (its commit is seen in the merged pull request).
+        const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
+            : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
             : waiting ? "open" : state === "complete" ? "merged" : "unknown";
-        obs.pr = { url, state: prState, observed_at: observed };
+        obs.pr = { url, state: prState, reason, observed_at: observed };
         // CI is read only while the pull request is open: a merged one's old failed check is not the flow's blocker.
         if (pn && prState === "open") {
             const ci = pn.ci === "failing" ? "failed" : pn.ci === "running" ? "pending" : pn.ci === "passed" ? "passed" : "unknown";
@@ -331,7 +335,7 @@ async function readRunRecords(deps: FlowDeps, at: string): Promise<RunRead | und
 /** Every run source of a task with a run unit: read where the run part has its record, else unread (never "not started"). */
 const coverAll = (run: Record<string, unknown>, at: string): Partial<Record<SourceName, SourceStatus>> =>
     Object.fromEntries(RUN_KEYS.map((k) => [KEY_SOURCE[k], run[k] !== undefined
-        ? { available: true, observed_at: at, reason: "" }
+        ? { available: true, observed_at: time(rec(run[k])?.observed_at) ?? at, reason: "" }
         : { available: false, observed_at: null, reason: "the newest run of this task does not say this" }]));
 const runIdsOf = (o: Record<string, unknown>): string[] =>
     [rec(o.loop_run)?.run_id, rec(o.fix)?.run_id].filter((x): x is string => typeof x === "string" && x !== "");
@@ -346,6 +350,25 @@ function latestTime(o: Record<string, unknown>): string | null {
     return best;
 }
 
+const knownOf = (key: string, o: Record<string, unknown>): boolean => {
+    const r = rec(o[key]);
+    return r !== undefined && (key === "loop_run" ? r.outcome !== "unknown" : r.state !== "unknown");
+};
+/** Per stage of one joined run: a known value beats an unknown one, of two known the newer (by observed_at) wins; ties go to the run record. */
+function mergeKnown(snapRun: Record<string, unknown>, unitRun: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const k of RUN_KEYS) {
+        const a = snapRun[k], b = unitRun[k];
+        if (a === undefined) { if (b !== undefined) out[k] = b; continue; }
+        if (b === undefined) { out[k] = a; continue; }
+        const ka = knownOf(k, snapRun), kb = knownOf(k, unitRun);
+        if (ka !== kb) out[k] = ka ? a : b;
+        else if (!ka) out[k] = b;
+        else out[k] = Date.parse(time(rec(a)?.observed_at) ?? "") > Date.parse(time(rec(b)?.observed_at) ?? "") ? a : b;
+    }
+    return out;
+}
+
 /**
  * The run part of one task: a snapshot's run records and the newest run unit are one unit only when they carry the same
  * run id or the same pull request URL. Otherwise the newer one (by its time) stands alone and the other is dropped.
@@ -356,7 +379,7 @@ function joinRun(snap: Record<string, unknown>, unit: RunUnit | undefined): Reco
     if (Object.keys(snapRun).length === 0) return unit.obs;
     const shared = runIdsOf(snapRun).some((r) => runIdsOf(unit.obs).includes(r))
         || (prUrlOf(snapRun) !== "" && prUrlOf(snapRun) === prUrlOf(unit.obs));
-    if (shared) return { ...snapRun, ...unit.obs };
+    if (shared) return mergeKnown(snapRun, unit.obs);
     const snapAt = latestTime(snapRun);
     if (snapAt !== null && Date.parse(snapAt) > Date.parse(unit.at)) return snapRun;
     return unit.obs;
@@ -425,10 +448,15 @@ export function runnerObservation(answer: RunnerAnswer, at: string): { obs: Reco
         // The run is already going: the start is running, not a completed start.
         case "already_running":
             return { obs: { loop_run: loop("already_running") }, read: ["loop_runs"] };
-        case "waiting_pr": case "already_completed":
+        // The pull request is open and the runner says it waits for checks, review or merge: a waiting start with its blocker.
+        case "waiting_pr":
+            return url
+                ? { obs: { loop_run: loop("waiting_pr"), pr: { url, state: "open", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
+                : { obs: { loop_run: loop("waiting_pr") }, read: ["loop_runs"] };
+        case "already_completed":
             // Without the pull request's link the answer only repeats the task's own status.
             return url
-                ? { obs: { loop_run: loop("opened"), pr: { url, state: answer.outcome === "waiting_pr" ? "open" : "merged", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
+                ? { obs: { loop_run: loop("opened"), pr: { url, state: "merged", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
                 : { obs: {}, read: [] };
         default:
             return { obs: {}, read: [] };
@@ -512,6 +540,7 @@ export function buildStages(
             outcome === "started" || outcome === "opened" || outcome === "met_already" ? { ...common, state: "complete" }
             // The run is already going (a queued or starting job): the start is running, not done.
             : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
+            : outcome === "waiting_pr" ? wait("the pull request (checks, review or merge)", "the pull request is waiting for checks, review or merge")
             : outcome === "failed" ? { ...common, state: "failed", blocker: reason || "the loop run failed", actor: "the agent-tasks loop (next run) or the owner", next_retry: time(loop.next_retry) }
             // The loop ended without an error and did not do this task: that is skipped work, not a finished task.
             : outcome === "skipped" || outcome === "no_change" ? { ...common, state: "skipped", blocker: reason || "the loop exited without doing this task", actor: "the agent-tasks loop (next run) or the owner", next_retry: time(loop.next_retry) }
@@ -556,7 +585,7 @@ export function buildStages(
         out.push(stage("pull_request",
             prState === "open" || prState === "merged" ? { state: "complete", last_observed: seen(pr, "pull_request"), evidence: prLink }
             : prState === "closed" ? { state: "failed", blocker: "the pull request was closed without merging", actor: "the owner", last_observed: seen(pr, "pull_request"), evidence: prLink, owner: true }
-            : { state: "unknown", blocker: "the pull request source reported a state this read model does not know", evidence: prLink }));
+            : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink }));
     }
 
     const ci = rec(o.ci);
@@ -616,7 +645,7 @@ export function buildStages(
             prState === "merged" ? { state: "complete", last_observed: time(pr.merged_at) ?? seen(pr, "merge"), evidence: prLink }
             : prState === "open" ? { state: "not_started", last_observed: seen(pr, "merge"), evidence: prLink }
             : prState === "closed" ? { state: "skipped", blocker: "the pull request was closed without merging", last_observed: seen(pr, "merge"), evidence: prLink }
-            : { state: "unknown", blocker: "the pull request source reported a state this read model does not know" }));
+            : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink }));
     }
 
     const tasksSeen = sources.tasks.observed_at;
@@ -654,8 +683,11 @@ export function buildTaskFlow(
     const furthest = task?.status === "blocked" ? decide(applicable.filter((s) => s !== done)) ?? active([done]) : decide(applicable);
     // Observed skipped work (with its reason and retry time) and an observed ready start are facts: a source that
     // was not read does not hide them (`milestones.unknown` still counts the stages without data).
+    // Any open stage the owner must act on decides over a failed CI or review (a failed last fix, a pending decision).
+    const ownerOpen = (task?.status === "blocked" ? applicable.filter((s) => s !== done) : applicable).filter((s) => s.owner_action && ACTIVE.includes(s.state));
+    const ownerStage = ownerOpen[ownerOpen.length - 1];
     const current = done.state === "complete" || done.state === "skipped" ? (done.state === "skipped" ? done : undefined)
-        : furthest ?? applicable.find((s) => s.state === "skipped") ?? applicable.find((s) => s.state === "ready")
+        : ownerStage ?? furthest ?? applicable.find((s) => s.state === "skipped") ?? applicable.find((s) => s.state === "ready")
             // An unknown stage that names a reason beats one that only says "no data" (prerequisites first when all are "no data").
             ?? applicable.find((s) => s.state === "unknown" && !s.blocker.startsWith("no data:")) ?? applicable.find((s) => s.state === "unknown")
             ?? applicable.find((s) => s.state === "not_started");
