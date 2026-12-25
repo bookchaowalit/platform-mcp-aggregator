@@ -13,6 +13,7 @@ import { isAbsolute } from "path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { clean } from "./task-flow.js";
 import { MAX_TASK } from "./task-run.js";
@@ -141,17 +142,26 @@ function openBridge(bridge: string, env: NodeJS.ProcessEnv): Transport {
 const within = (ms: number): number => performance.now() + ms;
 const left = (until: number): number => Math.max(1, Math.ceil(until - performance.now()));
 
+/** True when the server says it has no such tool: OpenBot leaves out the tools that the key's permissions do not cover. */
+function toolMissing(name: ReadTool, said: unknown): boolean {
+    const own = name.slice("openbot.".length);
+    return typeof said === "string" && ["not found", "disabled"].some((end) => said.endsWith(`Tool ${own} ${end}`) || said.endsWith(`Tool ${name} ${end}`));
+}
+
 async function call(client: Client, name: ReadTool, args: Record<string, unknown>, until: number): Promise<Record<string, unknown>> {
     let got: Record<string, unknown>;
     try {
         got = rec(await client.callTool({ name, arguments: args }, undefined, { timeout: left(until) }));
     } catch (error) {
         // The bridge reports OpenBot's HTTP status in its message; the message itself is not passed on.
-        throw new ReadError(/\bHTTP 40[13]\b/.test(String((error as Error)?.message)) ? "access_denied" : "unavailable");
+        const message = String((error as Error)?.message);
+        const refused = /\bHTTP 40[13]\b/.test(message) || toolMissing(name, message)
+            || (error instanceof McpError && error.code === ErrorCode.MethodNotFound); // no tools at all
+        throw new ReadError(refused ? "access_denied" : "unavailable");
     }
     if (got.isError === true) {
         const said = Array.isArray(got.content) ? rec(got.content[0]).text : undefined;
-        throw new ReadError(said === "access_denied" ? "access_denied" : said === "not_found" ? "not_found" : "unavailable");
+        throw new ReadError(said === "access_denied" || toolMissing(name, said) ? "access_denied" : said === "not_found" ? "not_found" : "unavailable");
     }
     return rec(got.structuredContent);
 }

@@ -27,6 +27,9 @@ run with `python3`). On another machine, name a small launcher (mode 700) that s
 exec ssh -T -o BatchMode=yes <openbot-host> 'python3 <path of the bridge on that host>'
 ```
 
+The launcher is not told where an ssh agent listens, so ssh needs a key it can read from a file (as set for that host in
+`~/.ssh/config`). With a key that only an agent holds, ssh fails and the tool answers `unavailable`.
+
 The variable takes a file only, never a command line, so nothing in it is read by a shell. The three tools:
 
 | OpenBot tool (0.94, MCP server 1.1.0) | Gives |
@@ -46,7 +49,7 @@ use. Any other receipt answers `not_found`, the same as one that never existed.
 ## Answer
 
 `source` says whether OpenBot was read: `code` is `ok`, `not_found`, `access_denied`, `unavailable`, `bad_answer` or
-`not_configured`. When `source.available` is false, the empty list says nothing about OpenBot. `usage` comes with
+`not_configured`. `access_denied` also covers a key without OpenBot's `tasks` permission: its tools are then missing. When `source.available` is false, the empty list says nothing about OpenBot. `usage` comes with
 the list only. `truncated` is true when there are more rows. The main read has 30 seconds and
 what adds to it (`usage`; the send time, agent and text of a `receipt`) 15 more: what is late is null.
 

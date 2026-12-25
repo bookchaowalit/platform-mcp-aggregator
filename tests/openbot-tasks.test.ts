@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { cleanText, getOpenBotTasks, mentionedTasks, type OpenBotDeps } from "../src/openbot-tasks.js";
 import { registerOpenBotTaskTools } from "../src/tools/openbot-tasks.js";
 
@@ -144,6 +144,37 @@ test("access denied, by OpenBot's answer or its HTTP status", async () => {
         const { got } = await read({ rows: [row("a", "running", 1)], ...fake });
         assert.deepEqual([got.source.available, got.source.code, got.tasks, got.truncated], [false, "access_denied", [], null]);
     }
+});
+
+test("a key without the tasks permission: the tool is missing while the connection works, so access is denied", async () => {
+    const base = openBot({}).deps;
+    const ask = async (server: McpServer | Server, query = {}) => {
+        const connect = () => {
+            const [near, far] = InMemoryTransport.createLinkedPair();
+            void server.connect(far);
+            return near;
+        };
+        return (await getOpenBotTasks(query, { ...base, connect })).source.code;
+    };
+    // The real server library, with only a tool of another permission.
+    for (const query of [{}, { receipt: "a" }]) {
+        const server = new McpServer({ name: "openbot", version: "1.1.0" });
+        server.registerTool("openbot.list_workflows", {}, async () => ({ content: [] }));
+        assert.equal(await ask(server, query), "access_denied");
+    }
+    // No tools at all: the method itself is missing.
+    assert.equal(await ask(new McpServer({ name: "openbot", version: "1.1.0" })), "access_denied");
+    // As the bridge gives it: OpenBot's own tool name, in a result or as an error.
+    for (const answer of [
+        async () => ({ isError: true, content: [{ type: "text" as const, text: "MCP error -32602: Tool list_tasks not found" }] }),
+        async () => { throw new McpError(ErrorCode.InvalidParams, "Tool list_tasks disabled"); },
+    ]) {
+        const server = new Server({ name: "openbot", version: "1.1.0" }, { capabilities: { tools: {} } });
+        server.setRequestHandler(CallToolRequestSchema, answer);
+        assert.equal(await ask(server), "access_denied");
+    }
+    // Another failure that only mentions something not found stays unavailable.
+    assert.equal((await read({ fail: "agent not found" })).got.source.code, "unavailable");
 });
 
 test("upstream unavailable, malformed or not set up: said so, with no raw error text", async () => {
