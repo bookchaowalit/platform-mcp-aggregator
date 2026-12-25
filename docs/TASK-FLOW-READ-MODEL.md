@@ -55,20 +55,25 @@ its own fields say:
 - start: `queued`, or `starting`/`working`/`stale` with a `phase` of `starting` or `working` = running (a job still working);
   other `starting`/`working`/`stale` = started; `waiting_ci`, `waiting_review` = opened; `complete` = opened; `failed` = failed;
   any other state = unknown.
-- session: only with a native link or id (`remote.session` or `remote.url`). Otherwise unknown, with the record's
+- session: only with a native link or id (any of `remote.session`, `remote.session_id`, `remote.url`; the identifier shown is
+  `session_id`, else `session`). Otherwise unknown, with the record's
   `remote.why` as the blocker (queued jobs and headless runs). Running = `phase` `starting` or `working`; finished = `phase`
   `checking` or `ended`, or `ended` set; `stale` = stalled; `failed` = failed; an unknown state = unknown.
 - pull request: `pr_now.state` (OPEN, MERGED, CLOSED) when GitHub was asked; without it, `waiting_*` = open and `complete` =
   merged; otherwise unknown. Only an explicit CLOSED is closed. A MERGED pull request of a run the hub does not call `complete`
   is unknown, with the hub's `state_note` as the blocker, and so is its merge.
-- CI: `pr_now.ci` while the pull request is open.
+- CI: `pr_now.ci` while the pull request is open; without `pr_now`, a `waiting_ci` run is a pending CI with the hub's
+  `state_note` and the pull request link.
 - review: `pr_now.review`: `CHANGES_REQUESTED` = failed, `APPROVED` = complete, `REVIEW_REQUIRED` = waiting, anything else
-  or absent = unknown. The pull request's link is the evidence.
+  or absent = unknown. Without `pr_now`, a `waiting_review` run is a pending review with the hub's `state_note`. The pull
+  request's link is the evidence.
 - fix (fix runs): running, done (waiting or complete), failed, or unknown.
 
-A snapshot's run records join the unit only with the same run id or the same pull request URL. Otherwise the newer one
-(by its time) stands alone and the other is dropped. After a join, stage by stage: a known value beats an unknown one, of two
-known values the newer (by its own time) wins, and an unknown never erases a known one. Prerequisites and owner decisions always come from the snapshot.
+One source per task gives the run stages (start, session, pull request, CI, review, fix): the newer of its newest run record
+and its snapshot entry. An entry's time is its own `observed_at`, else the latest time of its run records, else its source's,
+else the snapshot's own; with no time at all the run record wins. The run stages are never merged across the two. A merged
+pull request is not overruled by a failed or pending CI or review of the same source. Prerequisites and owner decisions always
+come from the snapshot, when it read them.
 
 Availability is per task. A task with a run unit reads its run sources from that unit only: a source the unit does not
 say is unknown for that task, never `not_started`. A task without a run unit keeps the snapshot's status, as without the

@@ -145,7 +145,7 @@ test("finding 5: prerequisites of a task the Tasks API does not know are unknown
 const OLD = "2026-12-24T12:00:00.000Z";
 const SNAP_OLD = { observed_at: OLD };
 
-test("rule 1: a newer run does not inherit an older attempt's pull request, CI or fix; the same run id joins", async () => {
+test("rule 1: a newer run does not inherit an older attempt's pull request, CI or fix (one source per task)", async () => {
     const d: FlowDeps = {
         env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json", SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true,
         now: () => new Date(NOW), listTasks: async () => [task(5, "in_progress"), task(6, "in_progress")],
@@ -158,8 +158,9 @@ test("rule 1: a newer run does not inherit an older attempt's pull request, CI o
     };
     const five = (await getTaskFlow({ task: 5 }, d)).tasks[0];
     assert.deepEqual([five.state, five.stage, five.pr, five.run_id], ["running", "session", null, "r-new"]);
+    // The run is newer than the snapshot entry of its task: the run stands alone, so the entry's pull request is not carried over.
     const six = (await getTaskFlow({ task: 6 }, d)).tasks[0];
-    assert.equal(six.pr, PR);
+    assert.equal(six.pr, null);
 });
 
 test("rule 2: a task without a run record keeps the snapshot's status; a run record never makes a stage not_started", async () => {
@@ -339,4 +340,79 @@ test("point 5: an open owner stage (a failed last fix, a pending decision) decid
     const plain: FlowDeps = { ...d, readFile: () => snapshot([{ task: 26, loop_run: { run_id: "r26", outcome: "opened" }, session: { state: "ended" }, pr: { url: PR, state: "open" }, ci: { state: "failed", failing: ["test"] } }]) };
     const ci = (await getTaskFlow({ task: 26 }, plain)).tasks[0];
     assert.deepEqual([ci.stage, ci.waiting_on_owner], ["ci", false]);
+});
+
+test("point A: the run stages of a task come from one source: a newer snapshot entry does not mix with an older run's CI", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json", SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true,
+        now: () => new Date(NOW), listTasks: async () => [task(30, "in_progress")],
+        readFile: () => snapshot([{ task: 30, observed_at: "2026-12-25T09:00:00.000Z", loop_run: { run_id: "r30a", outcome: "opened" }, pr: { url: PR, state: "open" } }]),
+        // An older run of the same pull request, with failed CI: it must not come back into the newer snapshot entry.
+        exec: async () => runList([run({ run_id: "r30b", task_number: 30, state: "waiting_ci", pr: PR,
+            pr_now: { state: "OPEN", ci: "failing", failing: ["test"], review: "", head: "x", checked: 1798166000 } })]),
+    };
+    const got = (await getTaskFlow({ task: 30 }, d)).tasks[0];
+    assert.notEqual(got.state, "failed");
+    assert.equal(got.stages!.find((s) => s.stage === "ci")!.state, "not_started");
+    assert.equal(got.pr, PR);
+});
+
+test("point A (guard): a merged pull request is not overruled by a failed CI of the same source", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(31, "in_progress")],
+        readFile: () => snapshot([{ task: 31, loop_run: { run_id: "r31", outcome: "opened" }, session: { state: "ended" },
+            pr: { url: PR, state: "merged" }, ci: { state: "failed", failing: ["test"] } }]),
+    };
+    const got = (await getTaskFlow({ task: 31 }, d)).tasks[0];
+    assert.notEqual(got.state, "failed");
+    assert.equal(got.stages!.find((s) => s.stage === "merge")!.state, "complete");
+});
+
+test("point B: a waiting_ci run without pr_now keeps its CI wait, with the hub's words and the pull request link", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(32, "in_progress")],
+        exec: async () => runList([run({ task_number: 32, state: "waiting_ci", pr: PR, state_note: "checks are running on its pull request" })]),
+    };
+    const got = (await getTaskFlow({ task: 32 }, d)).tasks[0];
+    const ci = got.stages!.find((s) => s.stage === "ci")!;
+    assert.deepEqual([got.state, got.stage, ci.state, ci.blocker], ["waiting", "ci", "waiting", "checks are running on its pull request"]);
+    assert.ok(ci.evidence.some((e) => e.ref === PR));
+});
+
+test("point B: a waiting_review run without pr_now keeps its review wait, with the hub's words", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(33, "in_progress")],
+        exec: async () => runList([run({ task_number: 33, state: "waiting_review", pr: PR, state_note: "its checks passed; it waits for review and merge" })]),
+    };
+    const got = (await getTaskFlow({ task: 33 }, d)).tasks[0];
+    const review = got.stages!.find((s) => s.stage === "review")!;
+    assert.deepEqual([review.state, review.blocker], ["waiting", "its checks passed; it waits for review and merge"]);
+});
+
+test("point C: the run_id filter matches any run id the task's chosen run carries (its loop run and its fix run)", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(37, "in_progress")],
+        readFile: () => snapshot([{ task: 37, loop_run: { run_id: "rA", outcome: "opened" }, fix: { run_id: "rB", state: "done" } }]),
+    };
+    assert.deepEqual((await getTaskFlow({ run_id: "rB" }, d)).tasks.map((t) => t.task), [37]);
+    assert.deepEqual((await getTaskFlow({ run_id: "rA" }, d)).tasks.map((t) => t.task), [37]);
+});
+
+test("point D: a native session is any of remote.session, remote.session_id or remote.url; the identifier is session_id, else session", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(41, "in_progress"), task(42, "in_progress")],
+        exec: async () => runList([
+            run({ task_number: 41, state: "working", phase: "working", remote: { available: true, session: "abc123" } }),
+            run({ task_number: 42, state: "working", phase: "working", remote: { available: true, session_id: SESSION } }),
+        ]),
+    };
+    const fortyOne = (await getTaskFlow({ task: 41 }, d)).tasks[0];
+    assert.deepEqual([fortyOne.stages!.find((s) => s.stage === "session")!.state, fortyOne.session_id], ["running", "abc123"]);
+    const fortyTwo = (await getTaskFlow({ task: 42 }, d)).tasks[0];
+    assert.deepEqual([fortyTwo.stages!.find((s) => s.stage === "session")!.state, fortyTwo.session_id], ["running", SESSION]);
 });
