@@ -71,15 +71,17 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
 
 /**
  * A labelled value: the label (quoted or in Markdown marks), `=` or `:`, then a quoted value, or else everything to the end
- * of that line (where an unquoted value ends cannot be known). The value may start on the next line or in a code block. An
+ * of that line (where an unquoted value ends cannot be known), or a whole block. The value may start on the next line. An
  * escaped quote does not end a quoted value, and without its closing quote the rest of the text goes: too much rather than
  * too little.
  */
-const LABELLED = new RegExp([
-    /((?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?(?: ?\([^()\r\n]{0,40}\))?[\\"'`*_~]*\s*[=:]\s*)/,
-    /(?:[`*_~>\s]*`{3}[a-z]{0,10}\s*\n)?[`*_~>\s]*/,
-    /(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|[^\r\n]+)/,
-].map((part) => part.source).join(""), "gi");
+const LABEL = /(?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?(?: ?\([^()\r\n]{0,40}\))?[\\"'`*_~]*\s*[=:]\s*/;
+/** A code block up to its closing fence. */
+const FENCED = /[*_~>\s]*`{3}[\s\S]*?(?:`{3}|$)/;
+/** A YAML block (`|` or `>`) with its indented lines. */
+const YAML_BLOCK = /[`*_~\s]*[|>][+\-\d]{0,3}[ \t]*(?:\r?\n(?:[ \t]+[^\r\n]*|(?=\r?\n)))+/;
+const QUOTED_OR_LINE = /[`*_~>|\s]*(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|[^\r\n]+)/;
+const LABELLED = new RegExp(`(${LABEL.source})(?:${FENCED.source}|${YAML_BLOCK.source}|${QUOTED_OR_LINE.source})`, "gi");
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {

@@ -268,7 +268,8 @@ test("a value without quotes goes to the end of its line, whatever marks are aro
     const fence = "`".repeat(3);
     for (const label of ["Password", "API_KEY", "API key", "api-keys", "Access key", "private key", "Passphrase", "Credentials", "Password (staging)", "รหัสผ่าน", "client secret"]) {
         for (const lead of [`${label}: `, `${label}=`, `**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `, `${label}:\n`]) {
-            for (const value of [words, `"${words}"`, `\`${words}\``, `**${words}**`, `_${words}_`, `~~${words}~~`, `**"${words}"**`, `> ${words}`, `${fence}\n${words}\n${fence}`, `${fence}text\n${words}\n${fence}`]) {
+            for (const value of [words, `"${words}"`, `\`${words}\``, `**${words}**`, `_${words}_`, `~~${words}~~`, `**"${words}"**`, `> ${words}`, `${fence}\n${words}\n${fence}`, `${fence}text\n${words}\n${fence}`,
+                `${fence}\nfirst\n\n${one}\n${two}\n${fence}`, `|\n  ${one}\n\n  ${two}`, `>-\n    ${one}\n    ${two}`, `|\n${words}`]) {
                 const got = cleanText(`before ${lead}${value}\nkept`, 300);
                 assert.ok(!got.includes(one) && !got.includes(two), `${lead}${value} -> ${got}`);
                 assert.ok(got.startsWith("before ") && got.includes(label) && got.endsWith("kept"), got);
