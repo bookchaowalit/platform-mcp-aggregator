@@ -242,7 +242,7 @@ test("text and answers are bounded, and a labelled value or a login in a link is
     }
 });
 
-test("everything from the label of a secret on is cut, whatever form the value has", () => {
+test("everything from a word that names a secret on is cut, whatever form the value has", () => {
     const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
     const fence = "`".repeat(3);
     const labels = ["PASSWORD", "token", "secret", "passwd", "Pwd", "api_key", "API key", "Authorization", "credentials", "private key", "client_secret", "Passphrase", "รหัสผ่าน"];
@@ -274,8 +274,12 @@ test("everything from the label of a secret on is cut, whatever form the value h
         assert.ok(!got.includes(one) && !got.includes(two), `${name}: ${got}`);
         assert.ok(got.startsWith("before ") && got.endsWith("[rest redacted]"), `${name}: ${got}`);
     }
-    // The word alone is no label, and long text full of marks stays quick.
-    assert.equal(cleanText("the token count is 5", 100), "the token count is 5");
+    // What stands between the word and the value does not matter; the word alone is enough, also in harmless text.
+    for (const between of [" [staging]: ", " is ", " -> ", " | ", "\n\n", " for staging, as agreed yesterday with the team: "]) {
+        assert.equal(cleanText(`before password${between}${one}`, 2000), "before [rest redacted]", between);
+    }
+    assert.equal(cleanText("the token count is 5", 100), "the [rest redacted]");
+    assert.equal(cleanText("task #677 is done, 5 tests pass", 100), "task #677 is done, 5 tests pass");
     const started = performance.now();
     cleanText(`password${"*".repeat(50_000)} ${"password ".repeat(5_000)}`, 100);
     assert.ok(performance.now() - started < 1000);

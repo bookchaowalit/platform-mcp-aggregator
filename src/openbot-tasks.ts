@@ -69,11 +69,10 @@ const ident = (value: unknown): string | null => (typeof value === "string" && R
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 /**
- * The label of a secret (quoted, in Markdown marks, or with a note in brackets), then `=` or `:`, and everything after it.
- * Where the value ends is not worked out, since it can be quoted, escaped, in a block or none of these: the rest of the
- * text goes with it, harmless words too.
+ * A word that names a secret, and everything after it. What follows the word is not looked at: a value can be written in
+ * more ways than a pattern can list, so the rest of the text goes, harmless words too.
  */
-const LABELLED = /(?:token|secret|pwd|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?[\\"'`*_~\s]*(?:\([^()\r\n]{0,40}\)[\\"'`*_~\s]*)?[=:][\s\S]*/i;
+const NAMED = /(?:token|secret|pwd|pass[\s_-]{0,3}(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption|ssh)[\s_-]{0,3}key|credential|authorization|bearer|รหัสผ่าน)[\s\S]*/i;
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {
@@ -81,7 +80,7 @@ export function cleanText(value: unknown, limit: number): string {
     return clean(value
         .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted]")
         .replace(/:\/\/[^\s/]+@/g, "://[redacted]@")
-        .replace(LABELLED, "[rest redacted]"), limit);
+        .replace(NAMED, "[rest redacted]"), limit);
 }
 
 /** Empire task numbers the message itself names ("task #677"). A mention, not proof that the work belongs to it. */
