@@ -8,12 +8,11 @@
  *     solo-empire.agent-run.v1). The newest run of each task (its `task_number`, else a fix run's branch
  *     `agents/task-t<number>`) is the one source of that task's run stages: start, session, pull request, CI,
  *     review and fix. A `.json` file is read as it is; any other file is run with `--json`;
- *   - for one task asked for by number, the hub's targeted runner asked as a dry run (SOLO_AGENT_TASK_RUNNER). It
- *     fills only the sources that the run records and the Tasks API did not give that task.
  *
- * Nothing is guessed. A stage that no source states is `unknown` with the reason it is unknown; `not_started` only
- * when the run records were read and hold no run of the task. A loop run that exited cleanly is not a finished task:
- * only the task's own status `done` completes the flow.
+ * Nothing is guessed. A stage that no source states is `unknown` with the reason it is unknown; `not_started` is only
+ * the task's own status or a pull request not yet ready to merge. A loop run that exited cleanly is not a finished task:
+ * only the task's own status `done` completes the flow. Whether a task can start now is the loop's own dry run
+ * (`loops.run_task` with dry_run), not this read model's.
  */
 import { execFile as nodeExecFile } from "child_process";
 import { existsSync, readFileSync } from "fs";
@@ -25,7 +24,8 @@ import type { TaskRecord } from "./task-store.js";
 export const TASK_FLOW_SCHEMA = "solo-empire.task-flow.v1";
 export const RUN_RECORDS_SCHEMA = "solo-empire.agent-run.v1";
 
-export const STATES = ["not_started", "ready", "running", "waiting", "failed", "skipped", "complete", "unknown"] as const;
+// No `ready` state: only the targeted runner's dry run could say a task may start now, and that answer is not read here.
+export const STATES = ["not_started", "running", "waiting", "failed", "skipped", "complete", "unknown"] as const;
 export type State = (typeof STATES)[number];
 /** Milestones in flow order. `fix` applies only to a task whose newest run is a fix run. */
 export const STAGES = ["prerequisites", "start", "session", "pull_request", "ci", "review", "fix", "owner_decision", "merge", "done"] as const;
@@ -43,8 +43,6 @@ const RUN_SOURCES: readonly SourceName[] = ["loop_runs", "sessions", "pull_reque
 const DECISIONS_REASON = "no source gives decisions to this server yet";
 /** What an absent run record means: the window the run records cover, not a proof that the task has no run. */
 const NO_RUN_REASON = "no run of this task in the run records: they cover the last 7 days, this host only, and at most 500 records";
-/** The runner's dry-run answers that replace an ended run's start (a live run or an open pull request decides over the runner). */
-const RUNNER_REPLACES = ["quota_exhausted", "blocked", "runner_paused", "waiting_prerequisites", "eligible"];
 
 export type Evidence = { label: string; ref: string };
 export type Stage = {
@@ -60,8 +58,6 @@ export type Stage = {
     last_observed: string | null;
     /** When the wait began, only where a run record states it (the run's end, or a stalled session's last activity); else null. */
     waiting_since: string | null;
-    /** The run this stage replaced: an earlier ended run whose start the runner's current answer decides over; else null. */
-    earlier_run: string | null;
     evidence: Evidence[];
 };
 export type TaskFlow = {
@@ -77,7 +73,7 @@ export type TaskFlow = {
     /** true when the owner must act next (see `Stage.owner_action`). */
     waiting_on_owner: boolean;
     last_observed: string | null;
-    /** No source gives a retry time (run records and the runner's dry run do not state one): always null. */
+    /** No source gives a retry time: always null. */
     next_retry: string | null;
     waiting_since: string | null;
     milestones: { completed: number; total: number; unknown: number };
@@ -86,8 +82,7 @@ export type TaskFlow = {
     pr: string | null;
     stages?: Stage[];
 };
-/** `only_task`: the source was read for that one task only (the runner's dry run), not for the other tasks. */
-export type SourceStatus = { available: boolean; observed_at: string | null; reason: string; only_task?: number };
+export type SourceStatus = { available: boolean; observed_at: string | null; reason: string };
 
 // ---------- sanitizing what upstream gave ----------
 
@@ -142,11 +137,8 @@ export type FlowDeps = {
     listTasks?: () => Promise<FlowTask[]>;
     /** The Tasks API's dependencies and blocker reasons of up to 100 numbers (as `get_tasks` gives them); throws when it cannot be read. */
     lookupTasks?: (numbers: number[]) => Promise<LookedUpTask[]>;
-    /** The hub's targeted runner asked as a dry run about one task (it starts nothing); throws or answers `unavailable` when it cannot be asked. */
-    askRunner?: (task: number) => Promise<RunnerAnswer>;
     now?: () => Date;
 };
-export type RunnerAnswer = { outcome: string; blocker: string; run: Record<string, unknown>; waiting_on?: number[] };
 export type FlowTask = Pick<TaskRecord, "id" | "title" | "status" | "tags" | "updated_at"> & { blocked_reasons?: string[] };
 /** One found number of the Tasks API's lookup: `blocked_by` are the unfinished tasks it waits for. */
 export type LookedUpTask = { number: number; found: boolean; blocked_by: number[]; blocked_reasons: string[] };
@@ -215,7 +207,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : waiting ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed, earlier_run: null };
+        obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed };
     }
     const native = !!(remote.session || remote.session_id || link(remote.url));
     if (native) {
@@ -331,59 +323,11 @@ export async function readObservations(deps: FlowDeps = {}): Promise<Observation
     return { sources, tasks, covered };
 }
 
-/**
- * What a dry-run answer of the hub's targeted runner says about one task, as observation records, and the sources it
- * stands for. Only what the answer states: an outcome that says nothing about a source leaves that source unread.
- */
-export function runnerObservation(answer: RunnerAnswer, at: string): { obs: Record<string, unknown>; read: SourceName[] } {
-    const reason = clean(answer.blocker);
-    // `observed_at`, not `at` or `since`: when the wait began is not known from a dry run, so no wait time is given.
-    const loop = (outcome: string) => ({ outcome, reason, observed_at: at });
-    const url = link(answer.run?.pr);
-    switch (answer.outcome) {
-        // Every check of a real run passed: the prerequisites are met and the loop has no run for the task.
-        case "eligible":
-            return { obs: { prerequisites: { waiting_on: [], observed_at: at }, loop_run: loop("eligible") }, read: ["prerequisites", "loop_runs"] };
-        case "waiting_prerequisites": {
-            // Only a whole, valid list names the tasks: a longer or malformed one is not cut, the runner's blocker stands.
-            const given = Array.isArray(answer.waiting_on) ? answer.waiting_on : [];
-            const waiting = given.length <= 20 && taskNumbers(given).length === given.length ? taskNumbers(given) : [];
-            return waiting.length
-                ? { obs: { prerequisites: { waiting_on: waiting, observed_at: at }, loop_run: loop("waiting_prerequisites") }, read: ["prerequisites", "loop_runs"] }
-                : { obs: { loop_run: loop("waiting_prerequisites") }, read: ["loop_runs"] };
-        }
-        // A blocked task with its pull request's link: the link and the runner's words are kept. The state is closed only when
-        // a source says so; the hub also blocks when GitHub cannot confirm the pull request or the repository or branch differ.
-        case "blocked":
-            return url
-                ? { obs: { loop_run: loop("blocked"), pr: { url, state: "unknown", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
-                : { obs: { loop_run: loop("blocked") }, read: ["loop_runs"] };
-        case "quota_exhausted": case "host_unavailable": case "runner_paused":
-            return { obs: { loop_run: loop(answer.outcome) }, read: ["loop_runs"] };
-        // The run is already going: the start is running, not a completed start.
-        case "already_running":
-            return { obs: { loop_run: loop("already_running") }, read: ["loop_runs"] };
-        // The pull request is open and the runner says it waits for checks, review or merge: a waiting start with its blocker.
-        case "waiting_pr":
-            return url
-                ? { obs: { loop_run: loop("waiting_pr"), pr: { url, state: "open", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
-                : { obs: { loop_run: loop("waiting_pr") }, read: ["loop_runs"] };
-        case "already_completed":
-            // Without the pull request's link the answer only repeats the task's own status.
-            return url
-                ? { obs: { loop_run: loop("opened"), pr: { url, state: "merged", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
-                : { obs: {}, read: [] };
-        default:
-            return { obs: {}, read: [] };
-    }
-}
-const SOURCE_RECORD: Partial<Record<SourceName, string>> = { prerequisites: "prerequisites", loop_runs: "loop_run", pull_requests: "pr" };
-
 // ---------- the read model ----------
 
 type StageFacts = {
     state: State; blocker?: string; actor?: string; owner?: boolean; last_observed?: string | null; applicable?: boolean;
-    since?: string | null; earlier_run?: string | null; evidence?: Array<[string, unknown]>;
+    since?: string | null; evidence?: Array<[string, unknown]>;
 };
 
 function stage(name: StageName, facts: StageFacts): Stage {
@@ -391,12 +335,9 @@ function stage(name: StageName, facts: StageFacts): Stage {
     return {
         stage: name, state: facts.state, applicable: facts.applicable ?? true, source: STAGE_SOURCE[name],
         blocker: clean(facts.blocker), actor: clean(facts.actor, 120), owner_action: facts.owner === true,
-        last_observed: facts.last_observed ?? null, waiting_since: facts.since ?? null, earlier_run: facts.earlier_run ?? null, evidence,
+        last_observed: facts.last_observed ?? null, waiting_since: facts.since ?? null, evidence,
     };
 }
-
-/** The runner's quota blocker when a task used its two tries without a pull request: somebody must act. */
-const TWO_TRIES_USED = /\btried twice\b|\btwo tries\b/i;
 
 /** One task's stages from its task record (undefined: the Tasks API has no such task or was not read) and its observations. */
 export function buildStages(
@@ -434,29 +375,13 @@ export function buildStages(
     else {
         const outcome = typeof loop.outcome === "string" ? loop.outcome : "";
         const reason = clean(loop.reason);
-        const common = { last_observed: seen(loop, "start"), earlier_run: id(loop.earlier_run) };
-        const waitFor = (actor: string, fallback: string, owner = false): StageFacts => ({ ...common, state: "waiting", actor, blocker: reason || fallback, owner });
+        const common = { last_observed: seen(loop, "start") };
         const facts: StageFacts =
             outcome === "opened" || outcome === "met_already" ? { ...common, state: "complete" }
-            // The runner says the task may start now: ready, when it is still todo (the only source that makes a start ready).
-            : outcome === "eligible" ? (task?.status === "todo"
-                ? { ...common, state: "ready", actor: "the agent-tasks loop" }
-                : { ...common, state: "unknown", blocker: "the runner says the task is eligible, but it is not todo" })
             // The run is already going (a queued or live job): the start is running, not done.
             : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
-            : outcome === "waiting_pr" ? waitFor("the pull request (checks, review or merge)", "the pull request is waiting for checks, review or merge")
             : outcome === "failed" ? { ...common, state: "failed", blocker: reason || "the loop run failed", actor: "the agent-tasks loop (next run) or the owner" }
-            : outcome === "quota_exhausted" ? (TWO_TRIES_USED.test(reason)
-                ? waitFor("the owner (the task's two tries are used up)", "the task was tried twice without a pull request", true)
-                : waitFor("the run quota (resets by itself)", "the loop's run quota is used up"))
-            : outcome === "host_unavailable" ? waitFor("the host must come back online", "the host that runs agent tasks is not reachable")
-            : outcome === "runner_paused" ? waitFor("the owner (resume the loop)", "the agent-tasks loop is paused", true)
-            : outcome === "blocked" ? waitFor("the owner", "the loop refused this task", true)
-            // The prerequisites stage names the tasks when it was read; when it was not, this is the wait and its blocker.
-            : outcome === "waiting_prerequisites" ? (out[0].state === "waiting"
-                ? { ...common, state: "not_started", blocker: reason || "the loop is waiting for the prerequisites" }
-                : waitFor("the prerequisite tasks", "the loop is waiting for the prerequisites"))
-            : { ...common, state: "unknown", blocker: "the loop reported an outcome this read model does not know" };
+            : { ...common, state: "unknown", blocker: reason || "the loop run's outcome is not known" };
         out.push(stage("start", facts));
     }
 
@@ -566,19 +491,23 @@ export function buildTaskFlow(
     const stages = buildStages(task, obs, sources, statusOf);
     const applicable = stages.filter((s) => s.applicable);
     const done = stages[stages.length - 1];
-    const active = (list: Stage[]) => [...list].reverse().find((s) => ACTIVE.includes(s.state));
-    // A failed CI or review decides even over a later waiting stage (a pending review). A fix job still running is the
-    // remedy in progress and decides until it is done.
-    const failure = active(applicable.filter((s) => (s.stage === "ci" || s.stage === "review") && s.state === "failed"));
-    const remedy = applicable.some((s) => s.stage === "fix" && s.state === "running");
-    const decide = (list: Stage[]) => (failure && !remedy ? failure : active(list));
+    // The first waiting stage decides, unless a failed stage comes before it (a failed stage wins over the waiting ones after
+    // it): then the furthest failed stage before it decides. With no waiting stage, the furthest failed stage; with neither,
+    // the furthest running stage. A fix job still running is the remedy in progress and decides until it is done.
+    const active = (list: Stage[]) => {
+        const w = list.findIndex((s) => s.state === "waiting");
+        const failed = list.filter((s, i) => s.state === "failed" && (w < 0 || i < w));
+        return failed.length ? failed[failed.length - 1] : w >= 0 ? list[w] : [...list].reverse().find((s) => s.state === "running");
+    };
+    const remedy = applicable.find((s) => s.stage === "fix" && s.state === "running");
+    const decide = (list: Stage[]) => remedy ?? active(list);
     // "The task is marked blocked" says nothing about why: an observed blocker of an earlier stage is the cause.
     const furthest = task?.status === "blocked" ? decide(applicable.filter((s) => s !== done)) ?? active([done]) : decide(applicable);
-    // Any open stage the owner must act on decides over a failed CI or review.
+    // Any open stage the owner must act on decides over the stage that decides the flow.
     const ownerOpen = (task?.status === "blocked" ? applicable.filter((s) => s !== done) : applicable).filter((s) => s.owner_action && ACTIVE.includes(s.state));
     const ownerStage = ownerOpen[ownerOpen.length - 1];
     const current = done.state === "complete" ? undefined : done.state === "skipped" ? done
-        : ownerStage ?? furthest ?? applicable.find((s) => s.state === "ready")
+        : ownerStage ?? furthest
             // An unknown stage that names a reason beats one that only says "no data" (prerequisites first when all are "no data").
             ?? applicable.find((s) => s.state === "unknown" && !s.blocker.startsWith("no data:")) ?? applicable.find((s) => s.state === "unknown")
             ?? applicable.find((s) => s.state === "not_started");
@@ -674,42 +603,8 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
         return item?.found ? { ...obs, prerequisites: { waiting_on: item.blocked_by, observed_at: now } } : obs;
     };
     const byNumber = new Map(tasks.map((t) => [t.id, t]));
-    // One task asked for by number: what the observations did not give about it is asked of the hub's targeted
-    // runner as a dry run. The loop's own record of this task is asked for too, so a task with no run here is not
-    // read as ready when the loop has started it. It is read for this task only, so the other tasks keep the sources as they were.
-    let askedObs = query.task === undefined ? undefined : withDependencies(query.task, observations.tasks.get(query.task));
-    let askedSources = query.task === undefined ? sources : sourcesOf(query.task);
-    // A run that is live now, or whose pull request is open, decides over the runner; an ended run's start is the runner's to replace.
-    const unit = query.task === undefined ? undefined : observations.tasks.get(query.task);
-    const liveNow = rec(unit?.loop_run)?.outcome === "already_running";
-    const openPr = rec(unit?.pr)?.state === "open";
-    const endedRun = unit !== undefined && rec(unit.loop_run) !== undefined && !liveNow && !openPr;
-    if (query.task !== undefined && deps.askRunner
-        && (endedRun || (["prerequisites", "loop_runs", "pull_requests"] as const).some((s) => !askedSources[s].available || askedObs?.[SOURCE_RECORD[s]!] === undefined))) {
-        try {
-            const live = runnerObservation(await deps.askRunner(query.task), now);
-            // Only what the observations did not give this task is filled in.
-            const missing = live.read.filter((s) => !askedSources[s].available || askedObs?.[SOURCE_RECORD[s]!] === undefined);
-            if (missing.length) {
-                askedSources = { ...askedSources, ...Object.fromEntries(missing.filter((s) => !askedSources[s].available)
-                    .map((s) => [s, { available: true, observed_at: now, reason: "", only_task: query.task }])) };
-                askedObs = { ...askedObs, ...Object.fromEntries(missing.map((s) => [SOURCE_RECORD[s]!, live.obs[SOURCE_RECORD[s]!]])) };
-            }
-            // An ended run's start is replaced by the runner's current answer; the earlier run stays visible as `earlier_run`.
-            const answer = rec(live.obs.loop_run);
-            if (endedRun && answer && RUNNER_REPLACES.includes(String(answer.outcome))) {
-                // The earlier run's session, CI, review and fix stop deciding: they are not the present run's.
-                const kept = Object.fromEntries(Object.entries(askedObs ?? {}).filter(([k]) => !["session", "ci", "review", "fix"].includes(k)));
-                askedObs = { ...kept, loop_run: { ...answer, earlier_run: id(rec(unit?.loop_run)?.run_id) } };
-            }
-        } catch {
-            // The runner could not be asked: the sources stay as the run records and the Tasks API gave them.
-        }
-    }
     const statusOf = (n: number) => byNumber.get(n)?.status;
-    const flowOf = (n: number) => (n === query.task
-        ? buildTaskFlow(n, byNumber.get(n), askedObs, askedSources, statusOf)
-        : buildTaskFlow(n, byNumber.get(n), withDependencies(n, observations.tasks.get(n)), sourcesOf(n), statusOf));
+    const flowOf = (n: number) => buildTaskFlow(n, byNumber.get(n), withDependencies(n, observations.tasks.get(n)), sourcesOf(n), statusOf);
     const all = [...numbers].sort((a, b) => b - a).map(flowOf);
     // A task asked for by number that is not one of them is answered, and stays out of the summary.
     const asked = query.task !== undefined && !numbers.has(query.task) ? [flowOf(query.task)] : [];
@@ -722,7 +617,7 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
     return {
         schema: TASK_FLOW_SCHEMA,
         generated_at: now,
-        sources: askedSources,
+        sources: query.task === undefined ? sources : sourcesOf(query.task),
         // The summary counts every task of the read model, whatever the filters and the page.
         summary: {
             tasks: all.length,

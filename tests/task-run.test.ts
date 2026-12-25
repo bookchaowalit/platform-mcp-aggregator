@@ -84,9 +84,6 @@ test("invalid hosts, tasks and ids are refused before anything runs", async () =
 test("blockers from the runner are passed on as they are", async () => {
     const waiting = await runTaskNow({ task: 677 }, deps(line("waiting_prerequisites")));
     assert.deepEqual([waiting.outcome, waiting.waiting_on], ["waiting_prerequisites", [670, 664]]);
-    // A list with a value that is not a task number is not passed on in part.
-    const mixed = readAnswer(JSON.stringify({ task: 677, outcome: "waiting_prerequisites", blocker: "waiting on #670, #671", waiting_on: [670, "671"] }), 677);
-    assert.deepEqual([mixed?.blocker, mixed?.waiting_on], ["waiting on #670, #671", undefined]);
     assert.equal((await runTaskNow({ task: 677 }, deps(line("runner_paused")))).outcome, "runner_paused");
     const quota = await runTaskNow({ task: 677 }, deps(line("daily_quota")));
     assert.deepEqual([quota.outcome, /limit is 6/.test(quota.blocker)], ["quota_exhausted", true]);

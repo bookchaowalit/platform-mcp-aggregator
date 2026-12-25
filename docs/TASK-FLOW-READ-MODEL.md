@@ -17,9 +17,9 @@ every run state), `tests/task-flow-review-fixes.test.ts` (review regressions).
 
 ## Where the data comes from
 
-Two read sources (the Tasks API and the run records), plus the runner's dry run for one task. Nothing else is read, and
-no stage is filled from a file of guesses. The source `decisions` is reported unavailable: no source gives owner decisions
-to this server yet.
+Two read sources (the Tasks API and the run records). Nothing else is read, and no stage is filled from a file of
+guesses. The source `decisions` is reported unavailable (see Known gaps). Whether a task may start now is not read here:
+the loop's own dry run answers that (`loops.run_task` with `dry_run`).
 
 | Source | Read from | Gives |
 |---|---|---|
@@ -27,10 +27,6 @@ to this server yet.
 | `prerequisites` | the Tasks API's dependency lookup (as `get_tasks`), per task | the unfinished tasks it waits for (`blocked_by`) and the blocker reasons of a task marked blocked |
 | `decisions` | none yet: always `available: false` with the reason `no source gives decisions to this server yet` | nothing; the stage `owner_decision` is unknown with that reason, does not apply, and decides nothing |
 | `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task, read only as far as its own fields say |
-
-For one task asked for by number, the hub's targeted runner (`SOLO_AGENT_TASK_RUNNER`) is also asked as a dry run:
-for the sources the run records and the Tasks API did not give that task, and to replace the start of an ended run. See the
-runner table below.
 
 `SOLO_AGENT_RUN_RECORDS` is an absolute path to `run_records.py` (run as `python3 <file> list --json --days 7`, 30 s
 limit, no shell) or to a `.json` copy of its output. Only records with the run schema are read. The records cover
@@ -46,7 +42,7 @@ An older attempt's pull request, CI or fix is never carried over to a newer run.
   that task, with the reason `no data: the newest run of this task does not say this`.
 - A task without a run unit has no proof of anything: its run stages are `unknown`, with the reason
   `no run of this task in the run records: they cover the last 7 days, this host only, and at most 500 records`. An
-  absent record is never `not_started`, and an empty run history never makes a task `ready`. When the run records were
+  absent record is never `not_started`, and no state is `ready` (see Known gaps). When the run records were
   not read at all, the reason is `no data: ...`.
 
 ## What a run record says
@@ -84,43 +80,12 @@ Rules shared by all rows:
 
 The table is tested row by row in `tests/task-flow.test.ts` ("every state run_records.py state_of can return").
 
-## The runner's dry run (one task)
-
-With `task` in the query, and only for the sources that the run records and the Tasks API did not give that task, the
-server asks `agent_task_now.py <task> --host auto --dry-run` (45 s limit). A dry run starts and records nothing. A source
-it fills carries `only_task` in `sources`: it was read for that task, not for the others.
-
-| Runner outcome | Read as |
-|---|---|
-| `eligible` | prerequisites met; the loop has no run for the task (`ready` when the task is `todo`) |
-| `waiting_prerequisites` | `prerequisites` waiting on the tasks it names; without names, `start` waiting with the runner's blocker |
-| `quota_exhausted`, `host_unavailable`, `runner_paused` | `start` waiting with the runner's blocker (`quota_exhausted` resets by itself; `runner_paused` is the owner's) |
-| `blocked` without a pull request link | `start` waiting for the owner with the runner's blocker |
-| `blocked` with a pull request link | `start` waiting for the owner with the runner's blocker; the link is kept, and `pull_request` is unknown (closed only when a source says CLOSED) |
-| `already_running` | `start` running (the run is already going; not a completed start) |
-| `waiting_pr` | `start` waiting with the runner's blocker; the pull request open (its link is kept) |
-| `already_completed` with a pull request link | `start` complete, the pull request merged |
-| `eligible` with the task `todo` | `start` ready: the only way a task becomes ready (an empty run history never does) |
-| anything else, no answer, or the runner not set up | nothing: the sources stay as they were |
-
-### The runner's answer over an ended run
-
-When the runner is asked about one task and the task's newest run has ended (not live, no open pull request), the runner's
-answer of `quota_exhausted`, `blocked`, `runner_paused`, `waiting_prerequisites` or `eligible` becomes the present `start`
-stage and the deciding one. The run's own session, CI, review and fix stop deciding: they are not the present run's. The
-ended run stays visible as `earlier_run` on the `start` stage (its run id). A live run (`queued`, `starting`, `working`,
-`stale`) or an open pull request decides over the runner: the runner is not asked to replace them.
-
-A `quota_exhausted` whose blocker says the task was tried twice without a pull request is not a wait that resets by
-itself: `start` waits for the owner (the task's two tries are used up).
-
 ## Owner queue
 
 `waiting_on_owner` is true when the deciding stage is open (waiting, failed or running) and carries the owner's action.
-That stage wins over a failed CI or review. It is set only where a stage is made with the owner as its actor: a stalled
-session, a failed fix job, a closed pull request, a blocked task, a runner pause, a task tried twice without a pull
-request. A failed loop run, a failed CI or review that a fix job can handle, and a quota that resets by itself are not
-in the queue. The owner's name in the `actor` text does not decide it.
+That stage wins over the other stages. It is set only where a stage is made with the owner as its actor: a stalled
+session, a failed fix job, a closed pull request, a blocked task. A failed loop run, a failed CI or review that a fix job
+can handle, and a quota that resets by itself are not in the queue. The owner's name in the `actor` text does not decide it.
 
 ## The Tasks API's dependencies
 
@@ -144,8 +109,7 @@ All fields optional; unknown fields are refused.
 
 ## Answer
 
-`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`, and `only_task` when it was read
-for the asked task only; `decisions` is always unavailable for now), `summary` (`tasks`, `by_state`, `waiting_on_owner`: counted over every task, whatever the
+`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`; `decisions` is always unavailable for now), `summary` (`tasks`, `by_state`, `waiting_on_owner`: counted over every task, whatever the
 filters), `matched`, `offset`, `truncated` and `tasks`. The tasks are those tagged `agent:*` plus every task the run
 records have a run for.
 
@@ -154,7 +118,7 @@ Each task row:
 | Field | Meaning |
 |---|---|
 | `task`, `title`, `task_status` | from the Tasks API; `task_status` null when it was not read or has no such task |
-| `state` | not_started, ready, running, waiting, failed, skipped, complete, unknown |
+| `state` | not_started, running, waiting, failed, skipped, complete, unknown (no `ready`: see Known gaps) |
 | `stage` | the stage that decides `state`; null when complete |
 | `blocker`, `blocker_source` | the blocker as observed and the source it came from |
 | `actor` | who or what must act next |
@@ -164,29 +128,39 @@ Each task row:
 | `last_observed` | the latest time among the stages, null when none |
 | `milestones` | `completed` of `total` stages that apply, and how many of them are `unknown` |
 | `run_id`, `session_id`, `pr` | the correlation keys, null when not observed |
-| `stages` | only with `task`: every stage with `state`, `applicable`, `source`, `blocker`, `actor`, `owner_action`, `waiting_since`, `last_observed`, `earlier_run` (the start only) and `evidence` (`label`, `ref`) |
+| `stages` | only with `task`: every stage with `state`, `applicable`, `source`, `blocker`, `actor`, `owner_action`, `waiting_since`, `last_observed` and `evidence` (`label`, `ref`) |
 
 Stages, in order: `prerequisites`, `start` (the loop took the task), `session`, `pull_request`, `ci`, `review`, `fix`,
 `owner_decision`, `merge`, `done`. `fix` applies, and counts as a milestone, only when the task's newest run is a fix run.
 `owner_decision` never applies for now (see the decisions source).
 
-`earlier_run` is set only on the `start` stage, where a runner's answer replaced an ended run.
-
 ## Rules
 
 - `complete` only when the task's own status is `done`. A merged pull request with the task not marked done is `waiting`
   at `done`. A cancelled task is `skipped` at `done`.
-- Otherwise the furthest stage that is running, waiting or failed decides the state. A failed CI or review decides even
-  over a later waiting review, until its own source reports another state. A fix job that is `running` is the remedy in
-  progress and decides until it is done. With none: an open owner stage, then the first `ready` stage, then the first
-  `unknown` stage that names a reason, then the first `unknown` stage, then `not_started`.
+- The deciding stage is chosen among the waiting and failed stages. The first waiting stage decides, unless a failed stage
+  comes before it: then the furthest failed stage before it decides (a failed stage wins over the waiting ones after it).
+  With no waiting stage, the furthest failed stage decides; with neither, the furthest running stage. A fix job that is
+  `running` is the remedy in progress and decides until it is done. With none of these: an open owner stage (above), then the
+  first `unknown` stage that names a reason, then the first `unknown` stage, then `not_started`. Example: CI running with
+  review required or changes requested: CI decides (the review comes after it).
 - A task marked `blocked` is `waiting` at `done` ("the task is marked blocked", with the Tasks API's blocker reasons when
   it gives some) only when no other stage is running, waiting or failed; otherwise that stage, with its own blocker and
   source, decides.
-- `ready` only when the runner's dry run says `eligible` and the task is `todo`. Prerequisites and run records alone never
-  make a task ready.
+- No state is `ready`. A task with no run record is `unknown` with the window as its reason, never `not_started`.
 - A stage without an observation is `unknown` (blocker: the window reason, or `no data: ...` when its source was not
   read). `not_started` is only the task's own status (not done) or an open pull request not yet ready to merge. Progress
   is never estimated: `milestones.unknown` counts the stages without data.
 - Text from upstream is cut to 300 characters; control characters and key-like values are removed. Evidence is a link
   only when it is `https` without credentials (its query string is dropped); anything else is not evidence.
+
+## Known gaps
+
+- Owner decisions: the source `decisions` and the stage `owner_decision` are unavailable. The decision desk has no
+  read-only list that a server can call yet. Tasks blocked for the owner still show through the Tasks API status (`blocked`,
+  as the `done` stage's blocker).
+- No `ready` state: a task that may start now is a question for the loop's dry run (`loops.run_task` with `dry_run`), not
+  this read model. So no task is reported `ready`.
+- No retry time: `next_retry` is always null, since no source gives one.
+- The run records cover the last 7 days, this host only and at most 500 records. A task with no run in that window is
+  `unknown`, not idle.

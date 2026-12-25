@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getTaskFlow, type FlowDeps, type FlowTask } from "../src/task-flow.js";
+import { getTaskFlow, STATES, type FlowDeps, type FlowTask } from "../src/task-flow.js";
 
 // Regression tests for the review findings on get_task_flow (task #677). Rounds 1-5 are kept; round 6 removed the
 // observations snapshot, so the cases that only the snapshot could state are now run-record fixtures.
@@ -26,7 +26,7 @@ const readsRuns = (runs: Array<Record<string, unknown>>, listTasks: () => Promis
     env: { SOLO_AGENT_RUN_RECORDS: RECORDS }, exists: () => true, now: () => new Date(NOW), listTasks,
     exec: async () => runList(runs), ...more,
 });
-const stage = (row: { stages?: Array<{ stage: string; state: string; blocker: string; evidence: Array<{ label: string; ref: string }>; earlier_run?: string | null }> }, name: string) =>
+const stage = (row: { stages?: Array<{ stage: string; state: string; blocker: string; evidence: Array<{ label: string; ref: string }> }> }, name: string) =>
     row.stages!.find((s) => s.stage === name)!;
 
 test("finding 1: run records are read with their own schema; the newest run of a task decides", async () => {
@@ -65,26 +65,6 @@ test("finding 1: a run record that says unknown stays unknown, and another schem
     const got = await getTaskFlow({}, other);
     assert.equal(got.sources.loop_runs.available, false);
     assert.match(got.sources.loop_runs.reason, /solo-empire\.agent-run\.v1/);
-});
-
-test("finding 2: an already running loop run is a running start, not a completed one", async () => {
-    const d: FlowDeps = {
-        env: {}, now: () => new Date(NOW), listTasks: async () => [task(11, "in_progress")],
-        askRunner: async () => ({ outcome: "already_running", blocker: "", run: {} }),
-    };
-    const got = (await getTaskFlow({ task: 11 }, d)).tasks[0];
-    assert.deepEqual([got.state, got.stage], ["running", "start"]);
-    assert.equal(stage(got, "start").state, "running");
-});
-
-test("finding 3 (rule 3): a blocked task keeps the pull request link; the state is unknown until a source says closed", async () => {
-    const d: FlowDeps = {
-        env: {}, now: () => new Date(NOW), listTasks: async () => [task(12, "in_progress")],
-        askRunner: async () => ({ outcome: "blocked", blocker: "its pull request was closed without merging", run: { pr: PR } }),
-    };
-    const got = (await getTaskFlow({ task: 12 }, d)).tasks[0];
-    assert.deepEqual([got.state, got.stage, got.pr], ["waiting", "start", PR]);
-    assert.equal(stage(got, "pull_request").state, "unknown");
 });
 
 test("finding 4: only a stage whose own record says the owner must act is in the owner queue", async () => {
@@ -244,15 +224,6 @@ test("point 3: an unknown run record stays unknown: it does not borrow another r
     assert.equal(stage(twentyFour, "merge").state, "complete");
 });
 
-test("point 4: a runner's waiting_pr is a waiting start with its blocker and the pull request link", async () => {
-    const d: FlowDeps = {
-        env: {}, now: () => new Date(NOW), listTasks: async () => [task(25, "in_progress")],
-        askRunner: async () => ({ outcome: "waiting_pr", blocker: "the pull request waits for checks", run: { pr: PR } }),
-    };
-    const got = (await getTaskFlow({ task: 25 }, d)).tasks[0];
-    assert.deepEqual([got.state, got.stage, got.blocker, got.pr], ["waiting", "start", "the pull request waits for checks", PR]);
-});
-
 test("point 5: a failed CI without an owner stage is the CI's, and is not in the owner queue", async () => {
     const d = readsRuns([
         run({ task_number: 26, run_id: "r26", state: "waiting_ci", phase: "ended", pr: PR, pr_now: { ...OPEN, ci: "failing", failing: ["test"] } }),
@@ -371,9 +342,8 @@ test("round 7, point 3: an empty run history never proves ready; not_started is 
     assert.equal(row.state, "unknown");
     assert.match(stage(row, "start").blocker, /last 7 days, this host only, and at most 500 records/);
     for (const name of ["session", "pull_request", "ci", "review", "merge"]) assert.equal(stage(row, name).state, "unknown", name);
-    // Only the runner's dry run saying eligible makes the task ready, and only while it is todo.
-    const eligible = await getTaskFlow({ task: 41 }, { ...d, askRunner: async () => ({ outcome: "eligible", blocker: "", run: {} }) });
-    assert.deepEqual([eligible.tasks[0].state, eligible.tasks[0].stage], ["ready", "start"]);
+    // No state is ready: nothing in this read model can say a task may start now.
+    assert.equal((await getTaskFlow({ task: 41 }, d)).tasks[0].state, "unknown");
     // A task the Tasks API marks done keeps deciding by that status.
     const done = await getTaskFlow({ task: 41 }, { ...d, listTasks: async () => [task(41, "done")] });
     assert.deepEqual([done.tasks[0].state, done.tasks[0].stage], ["complete", null]);
@@ -389,24 +359,33 @@ test("round 7, point 4: an open pull request with passing CI and an approved rev
     assert.deepEqual([row.state, row.stage, row.blocker_source], ["waiting", "merge", "pull_requests"]);
 });
 
-test("round 7, point 5: the runner's current answer decides over an ended run's start; the earlier run stays as earlier_run", async () => {
-    const ended = (state: string, over: Record<string, unknown> = {}) => run({ task_number: 43, run_id: "r43-old", state, phase: "ended", detail: "the agent changed nothing", ...over });
-    const quota = async () => ({ outcome: "quota_exhausted", blocker: "4 tasks today (the limit is 4)", run: {} });
-    // An ended failed run, then the runner says the quota is used up: the runner's wait is the start.
-    const failedThenWait = await getTaskFlow({ task: 43 }, readsRuns([ended("failed")], async () => [task(43, "in_progress")], { askRunner: quota }));
-    const start = failedThenWait.tasks[0];
-    assert.deepEqual([start.state, start.stage, start.blocker, start.waiting_on_owner], ["waiting", "start", "4 tasks today (the limit is 4)", false]);
-    assert.equal(stage(start, "start").earlier_run, "r43-old");
-    // An ended run and an eligible answer: ready, the earlier run kept.
-    const eligible = await getTaskFlow({ task: 43 }, readsRuns([ended("failed")], async () => [task(43)],
-        { askRunner: async () => ({ outcome: "eligible", blocker: "", run: {} }) }));
-    assert.deepEqual([eligible.tasks[0].state, stage(eligible.tasks[0], "start").earlier_run], ["ready", "r43-old"]);
-    // A live run decides over the runner: it is not asked and it stays running.
-    const live = await getTaskFlow({ task: 43 }, readsRuns([run({ task_number: 43, run_id: "r43-live", state: "working", phase: "working" })],
-        async () => [task(43, "in_progress")], { askRunner: quota }));
-    assert.deepEqual([live.tasks[0].state, live.tasks[0].stage, stage(live.tasks[0], "start").earlier_run], ["running", "session", null]);
-    // An open pull request decides over the runner: the CI wait stands.
-    const openPr = await getTaskFlow({ task: 44 }, readsRuns([CHECKS_RUN({ task_number: 44, run_id: "r44" })], async () => [task(44, "in_progress")],
-        { askRunner: quota }));
-    assert.deepEqual([openPr.tasks[0].state, openPr.tasks[0].stage], ["waiting", "ci"]);
+// ---------- round 8 ----------
+
+test("round 8, point B (regression): among waiting stages the earliest decides, and a failed stage before the wait wins; table over CI x review on an open pull request", async () => {
+    const reviews: Array<[string, string, string]> = [["", "pending", "waiting"], ["REVIEW_REQUIRED", "pending", "waiting"],
+        ["APPROVED", "passed", "approved"], ["CHANGES_REQUESTED", "findings", "failed"]];
+    const pr = (ci: string, review: string) => ({ state: "OPEN", ci, failing: ci === "failing" ? ["build"] : [], review, head: "h", checked: 1798166000 });
+    const flowOf = async (ci: string, review: string, runState: string) => {
+        const d = readsRuns([run({ task_number: 46, run_id: "r46", state: runState, phase: "ended", pr: PR, pr_now: pr(ci, review),
+            state_note: "the hub's words" })], async () => [task(46, "in_progress")]);
+        const row = (await getTaskFlow({ task: 46 }, d)).tasks[0];
+        return [row.stage, row.state];
+    };
+    // CI still running: CI decides whatever the review says (review required or changes requested come later).
+    for (const [review] of reviews) assert.deepEqual(await flowOf("running", review, "waiting_ci"), ["ci", "waiting"], `ci running, review "${review}"`);
+    // CI passed: the review decides, approved passes it on to merge, changes requested fails the review.
+    assert.deepEqual(await flowOf("passed", "", "waiting_review"), ["review", "waiting"], "ci passed, review empty");
+    assert.deepEqual(await flowOf("passed", "REVIEW_REQUIRED", "waiting_review"), ["review", "waiting"], "ci passed, review required");
+    assert.deepEqual(await flowOf("passed", "APPROVED", "waiting_review"), ["merge", "waiting"], "ci passed, approved");
+    assert.deepEqual(await flowOf("passed", "CHANGES_REQUESTED", "waiting_review"), ["review", "failed"], "ci passed, changes requested");
+    // CI failed: the failed CI is before any waiting review, so it decides; with changes requested too, the later failure is the review.
+    for (const review of ["", "REVIEW_REQUIRED", "APPROVED"]) assert.deepEqual(await flowOf("failing", review, "waiting_review"), ["ci", "failed"], `ci failing, review "${review}"`);
+    assert.deepEqual(await flowOf("failing", "CHANGES_REQUESTED", "waiting_review"), ["review", "failed"], "ci failing, changes requested");
+});
+
+test("round 8: no state is ready, and an empty run history never makes a task ready", async () => {
+    assert.equal((STATES as readonly string[]).includes("ready"), false);
+    const got = await getTaskFlow({ task: 47 }, readsRuns([], async () => [task(47)]));
+    assert.equal(got.tasks[0].state, "unknown");
+    assert.equal(got.summary.by_state.ready, undefined);
 });

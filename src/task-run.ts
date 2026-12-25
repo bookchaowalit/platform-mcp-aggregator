@@ -64,8 +64,6 @@ export type RunTaskDeps = {
     exists?: (path: string) => boolean;
     /** Runs the command with separate arguments (never a shell) and gives its stdout, or throws. */
     exec?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
-    /** How long to wait for the runner's answer (default RUN_TIMEOUT_MS); a read-only caller waits less. */
-    timeoutMs?: number;
 };
 
 export const RUN_TIMEOUT_MS = 240_000;
@@ -121,9 +119,7 @@ export function readAnswer(stdout: string, task: number): RunTaskNowResult | und
     const a = got as Record<string, unknown>;
     if (a.task !== task || !(OUTCOMES as readonly string[]).includes(a.outcome as string)) return undefined;
     const run = typeof a.run === "object" && a.run !== null && !Array.isArray(a.run) ? (a.run as Record<string, unknown>) : {};
-    // All of the list or none of it: a list with a value that is not a task number is not passed on in part
-    // (the blocker text still says what is waited for).
-    const waiting = Array.isArray(a.waiting_on) && a.waiting_on.every((n) => Number.isInteger(n)) ? (a.waiting_on as number[]) : [];
+    const waiting = Array.isArray(a.waiting_on) ? a.waiting_on.filter((n): n is number => Number.isInteger(n)) : [];
     return {
         task,
         outcome: a.outcome as Outcome,
@@ -169,7 +165,7 @@ export async function runTaskNow(raw: unknown, deps: RunTaskDeps = {}): Promise<
         : unknownState(input, why));
     let stdout: string;
     try {
-        stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, deps.timeoutMs ?? RUN_TIMEOUT_MS);
+        stdout = await (deps.exec ?? execFile)(env.PYTHON || "python3", args, RUN_TIMEOUT_MS);
     } catch {
         return lost("the hub's targeted task runner did not answer");
     }
