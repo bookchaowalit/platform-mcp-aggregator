@@ -30,6 +30,8 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
                     .map((item) => ({
                         number: item.number, found: item.outcome === "found",
                         blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                        // The task record the lookup carries: its status, title and tags answer when the list does not hold it.
+                        task: item.task ? { id: item.number, title: item.task.title, status: item.task.status, tags: item.task.tags, updated_at: item.task.updated_at } : undefined,
                     })),
                 ...deps,
             });

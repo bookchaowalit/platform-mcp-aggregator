@@ -262,7 +262,7 @@ test("point B (regression, round 6): a live run is a running start in any phase,
     const cases: Array<[string, Record<string, unknown>]> = [
         ["working, checking", { state: "working", phase: "checking", state_note: "the agent's turn is over; the job checks and pushes" }],
         ["starting, checking", { state: "starting", phase: "checking" }],
-        ["stale, checking", { state: "stale", phase: "checking", state_note: "its job is alive, but no activity was seen for 25 min" }],
+        // "stale, checking" is no longer a running start: round 9 point 1 (see the test of that point).
     ];
     for (const [name, over] of cases) {
         const d = readsRuns([run({ task_number: 34, ...over })], async () => [task(34, "in_progress")]);
@@ -388,4 +388,49 @@ test("round 8: no state is ready, and an empty run history never makes a task re
     const got = await getTaskFlow({ task: 47 }, readsRuns([], async () => [task(47)]));
     assert.equal(got.tasks[0].state, "unknown");
     assert.equal(got.summary.by_state.ready, undefined);
+});
+
+// ---------- round 9 ----------
+
+test("round 9, point 1: a job that stopped reporting while checking is not a stalled session: the session ended, the start waits on the agent loop", async () => {
+    const d = readsRuns([run({ task_number: 50, run_id: "r50", state: "stale", phase: "checking", last_activity: 1798165090 })], async () => [task(50, "in_progress")]);
+    const row = (await getTaskFlow({ task: 50 }, d)).tasks[0];
+    assert.equal(row.stages!.find((x) => x.stage === "session")!.state, "complete");
+    const start = row.stages!.find((x) => x.stage === "start")!;
+    assert.deepEqual([start.state, start.blocker, start.actor, start.owner_action, start.waiting_since],
+        ["waiting", "the job stopped reporting while checking", "the agent-tasks loop", false, isoOf(1798165090)]);
+    assert.deepEqual([row.state, row.stage, row.waiting_on_owner], ["waiting", "start", false]);
+});
+
+test("round 9, point 2: SOLO_AGENT_RUN_RECORDS is always the reader command; a .json path is not read as a copy", async () => {
+    let asked = 0;
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.json" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(51, "in_progress")],
+        exec: async () => { asked += 1; return runList([run({ task_number: 51, run_id: "r51", state: "complete", phase: "ended", pr: PR, pr_now: OPEN })]); },
+    };
+    const got = await getTaskFlow({ task: 51 }, d);
+    assert.deepEqual([asked, got.sources.loop_runs.available], [1, true]);
+});
+
+test("round 9, point 3: a done task the list does not hold is complete from the lookup's record, with its title and status", async () => {
+    const d: FlowDeps = {
+        env: {}, now: () => new Date(NOW), listTasks: async () => { throw new Error("list down"); },
+        lookupTasks: async () => [{ number: 52, found: true, blocked_by: [], blocked_reasons: [],
+            task: { id: 52, title: "task 52", status: "done", tags: ["agent:claude"], updated_at: null } }],
+    };
+    const got = await getTaskFlow({ task: 52 }, d);
+    assert.deepEqual([got.tasks[0].state, got.tasks[0].task_status, got.tasks[0].title], ["complete", "done", "task 52"]);
+});
+
+test("round 9, point 4: CI and review are observed at pr_now.checked, not at the run's last update", async () => {
+    const d = readsRuns([CHECKS_RUN({ task_number: 53, run_id: "r53" })], async () => [task(53, "in_progress")]);
+    const row = (await getTaskFlow({ task: 53 }, d)).tasks[0];
+    assert.equal(row.stages!.find((x) => x.stage === "ci")!.last_observed, isoOf(1798166000));
+});
+
+test("round 9, point 5: the owner queue's full count is given beside the list, which is cut at 100", async () => {
+    const runs = Array.from({ length: 101 }, (_, i) => run({ task_number: 100 + i, run_id: `o${i}`, state: "stale", phase: "working" }));
+    const got = await getTaskFlow({}, readsRuns(runs, async () => []));
+    assert.deepEqual([got.summary.waiting_on_owner.length, got.summary.waiting_on_owner_total], [100, 101]);
 });

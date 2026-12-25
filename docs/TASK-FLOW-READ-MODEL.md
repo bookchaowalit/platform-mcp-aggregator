@@ -29,7 +29,7 @@ the loop's own dry run answers that (`loops.run_task` with `dry_run`).
 | `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task, read only as far as its own fields say |
 
 `SOLO_AGENT_RUN_RECORDS` is an absolute path to `run_records.py` (run as `python3 <file> list --json --days 7`, 30 s
-limit, no shell) or to a `.json` copy of its output. Only records with the run schema are read. The records cover
+limit, no shell). The reader command is always run: a `.json` path is not read as a copy. Only records with the run schema are read. The records cover
 the last 7 days and only this host (no `--all-hosts`), so an older run or another machine's run is not seen.
 
 ## One source per task
@@ -52,7 +52,7 @@ job is doing; `phase` and `pr_now` are read where the state does not settle it.
 
 | Run state (`state_of`) | Start | Session | Pull request | CI | Review | Task |
 |---|---|---|---|---|---|---|
-| `queued`, `starting`, `working`, `stale` | running (the hub's state decides, in any phase, checking and pushing included) | running with phase `starting`/`working`; `stale` = stalled (owner); other phases unknown | unknown unless the run names one | unknown | unknown | running (or waiting at the stalled session) |
+| `queued`, `starting`, `working`, `stale` | running (the hub's state decides, in any phase, checking and pushing included) | running with phase `starting`/`working`; `stale` = stalled (owner); other phases unknown. A `stale` job whose phase is `checking` (or whose session ended) is not stalled: see the rules | unknown unless the run names one | unknown | unknown | running (or waiting at the stalled session) |
 | `working` with phase `checking` | running | ended (the agent's turn is over) | unknown unless the run names one | unknown | unknown | running |
 | `waiting_ci` | complete (opened) | ended | open | `pr_now.ci`: running = pending, failing = failed, passed = complete; empty, none or unknown = pending with the hub's `state_note` | `pr_now.review` if given, else unknown | waiting at ci |
 | `waiting_review` | complete (opened) | ended | open | `pr_now.ci` as above; passed = complete | `REVIEW_REQUIRED` = waiting; `CHANGES_REQUESTED` = failed; `APPROVED` = complete; empty or unknown = waiting with the hub's `state_note` | waiting at review |
@@ -77,6 +77,11 @@ Rules shared by all rows:
   approved (the merge job or the owner acts); otherwise merge is not_started.
 - `waiting_since`: only where a run states when the wait began: the run's `ended` for a CI, review or merge wait, and the
   last activity of a stalled session. Otherwise null. `next_retry` is always null: no source gives a retry time.
+- A `stale` job whose phase is `checking` (or whose session ended) is not a stalled session: its session is `complete`, and
+  its start waits on the agent loop (`the job stopped reporting while checking`, not the owner). Its `waiting_since` is the
+  run's last activity.
+- Observed time: PR, CI, review and merge are observed at `pr_now.checked` when GitHub gave it (otherwise the read time).
+  The run's `updated` time is used only for the start, session and fix stages.
 
 The table is tested row by row in `tests/task-flow.test.ts` ("every state run_records.py state_of can return").
 
@@ -94,6 +99,9 @@ With `lookupTasks` (the same lookup as `get_tasks`, batches of at most 100 numbe
 stay `unknown`. A lookup that fails leaves the task without a dependency answer. A task marked blocked shows the Tasks
 API's blocker reasons. When the lookup answered, the `prerequisites` source is available for that task.
 
+A task the lookup found but the list does not hold (the list failed, or it is not listed) takes its record from the lookup:
+its status, title, tags and blocked reasons. So a task the Tasks API marks done is `complete` even when the list failed.
+
 ## Query
 
 All fields optional; unknown fields are refused.
@@ -109,7 +117,7 @@ All fields optional; unknown fields are refused.
 
 ## Answer
 
-`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`; `decisions` is always unavailable for now), `summary` (`tasks`, `by_state`, `waiting_on_owner`: counted over every task, whatever the
+`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`; `decisions` is always unavailable for now), `summary` (`tasks`, `by_state`, `waiting_on_owner` (at most 100 numbers) and `waiting_on_owner_total` (the full count): counted over every task, whatever the
 filters), `matched`, `offset`, `truncated` and `tasks`. The tasks are those tagged `agent:*` plus every task the run
 records have a run for.
 
