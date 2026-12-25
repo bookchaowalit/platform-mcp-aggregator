@@ -76,8 +76,8 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
  * too little.
  */
 const LABEL = /(?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?(?: ?\([^()\r\n]{0,40}\))?[\\"'`*_~]*\s*[=:]\s*/;
-/** A code block up to its closing fence. */
-const FENCED = /[*_~>\s]*`{3}[\s\S]*?(?:`{3}|$)/;
+/** A code block (``` or ~~~) up to a line that starts with the same fence, at least as long, or to the end of the text. */
+const FENCED = /(?:[*_>`\s]|~~(?!~))*?(?<fence>`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:(?<=\n[ \t>]*)\k<fence>[`~]*|$)/;
 /** A YAML block (`|` or `>`) with its indented lines. */
 const YAML_BLOCK = /[`*_~\s]*[|>][+\-\d]{0,3}[ \t]*(?:\r?\n(?:[ \t]+[^\r\n]*|(?=\r?\n)))+/;
 const QUOTED_OR_LINE = /[`*_~>|\s]*(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|[^\r\n]+)/;
