@@ -750,3 +750,24 @@ export function openTaskStore(
     const apiUrl = automation === READER_ID ? readerAddress(settings.apiUrl, env) : settings.apiUrl;
     return new ApiTaskStore(apiUrl, automationToken(automation, env), { channel: opts.channel, fetch: opts.fetch });
 }
+
+/** True when openTaskStore found no token for the automation (a broken token file is a different error). */
+export function isMissingTokenError(error: unknown): boolean {
+    return error instanceof Error && error.message.startsWith("no token for automation");
+}
+
+/**
+ * For the reads only: the automation's own token, else the read-only reader's token. Never the reader beside the
+ * automation's own token: reads and writes must not go to different workspaces. Writes always use openTaskStore.
+ */
+export function openReadTaskStore(
+    automation: string,
+    opts: { channel?: string; env?: NodeJS.ProcessEnv; fetch?: FetchLike } = {},
+): TaskStore {
+    try {
+        return openTaskStore(automation, opts);
+    } catch (error) {
+        if (!isMissingTokenError(error)) throw error;
+        return openTaskStore(READER_ID, opts);
+    }
+}
