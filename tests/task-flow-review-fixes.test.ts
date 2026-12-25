@@ -31,7 +31,7 @@ test("finding 1: run records are read with their own schema; the newest run of a
         run({ run_id: "r-old", state: "failed", outcome: "cannot", phase: "ended", detail: "the agent changed nothing", created: 1798160000 }),
         run({ run_id: "r-new", state: "working", created: 1798165000 }),
         run({ run_id: "r-fix", kind: "fix", task_number: null, branch: "agents/task-t8", state: "waiting_review", pr: PR,
-            pr_now: { state: "OPEN", ci: "passed", failing: [], review: "", head: "abc", checked: 1798166000 }, created: 1798166000 }),
+            pr_now: { state: "OPEN", ci: "passed", failing: [], review: "REVIEW_REQUIRED", head: "abc", checked: 1798166000 }, created: 1798166000 }),
         run({ run_id: "r-roadmap", task_number: null, task: "dp-t4", branch: "agents/task-dp-t4", state: "failed", created: 1798167000 }),
     ];
     const d: FlowDeps = {
@@ -89,14 +89,14 @@ test("finding 2: an already running loop run is a running start, not a completed
     assert.equal(got.stages!.find((s) => s.stage === "start")!.state, "running");
 });
 
-test("finding 3: a blocked task with a closed pull request is a failed pull request with its link", async () => {
+test("finding 3 (rule 3): a blocked task keeps the pull request link; the state is unknown until a source says closed", async () => {
     const d: FlowDeps = {
         env: {}, now: () => new Date(NOW), listTasks: async () => [task(12, "in_progress")],
         askRunner: async () => ({ outcome: "blocked", blocker: "its pull request was closed without merging", run: { pr: PR } }),
     };
     const got = (await getTaskFlow({ task: 12 }, d)).tasks[0];
-    assert.deepEqual([got.state, got.stage, got.pr], ["failed", "pull_request", PR]);
-    assert.equal(got.stages!.find((s) => s.stage === "pull_request")!.state, "failed");
+    assert.deepEqual([got.state, got.stage, got.pr], ["waiting", "start", PR]);
+    assert.equal(got.stages!.find((s) => s.stage === "pull_request")!.state, "unknown");
 });
 
 test("finding 4: only a stage whose own record says the owner must act is in the owner queue", async () => {
@@ -140,4 +140,113 @@ test("finding 5: prerequisites of a task the Tasks API does not know are unknown
     // The Tasks API knows task 8 and says it waits for nothing: that answer is used, the stale record is not.
     const eight = await getTaskFlow({ task: 8 }, d);
     assert.equal(eight.tasks[0].stages!.find((s) => s.stage === "prerequisites")!.state, "complete");
+});
+
+const OLD = "2026-12-24T12:00:00.000Z";
+const SNAP_OLD = { observed_at: OLD };
+
+test("rule 1: a newer run does not inherit an older attempt's pull request, CI or fix; the same run id joins", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_TASK_FLOW: "/hub/state/task-flow.json", SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true,
+        now: () => new Date(NOW), listTasks: async () => [task(5, "in_progress"), task(6, "in_progress")],
+        readFile: () => snapshot([
+            { task: 5, loop_run: { run_id: "r-old", outcome: "opened", ...SNAP_OLD }, pr: { url: PR, state: "open", ...SNAP_OLD },
+                ci: { state: "failed", failing: ["test"], ...SNAP_OLD }, fix: { run_id: "r-old", state: "waiting", ...SNAP_OLD } },
+            { task: 6, loop_run: { run_id: "r-same", outcome: "opened", ...SNAP_OLD }, pr: { url: PR, state: "open", ...SNAP_OLD } },
+        ]),
+        exec: async () => runList([run({ run_id: "r-new", task_number: 5, state: "working" }), run({ run_id: "r-same", task_number: 6, state: "working" })]),
+    };
+    const five = (await getTaskFlow({ task: 5 }, d)).tasks[0];
+    assert.deepEqual([five.state, five.stage, five.pr, five.run_id], ["running", "session", null, "r-new"]);
+    const six = (await getTaskFlow({ task: 6 }, d)).tasks[0];
+    assert.equal(six.pr, PR);
+});
+
+test("rule 2: a task without a run record keeps the snapshot's status; a run record never makes a stage not_started", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(5, "in_progress"), task(6, "todo")],
+        exec: async () => runList([run({ task_number: 5, state: "working" })]),
+    };
+    const six = (await getTaskFlow({ task: 6 }, d)).tasks[0];
+    const runStages = ["start", "session", "pull_request", "ci", "review", "fix"];
+    for (const name of runStages) {
+        assert.notEqual(six.stages!.find((s) => s.stage === name)!.state, "not_started", name);
+        assert.notEqual(six.stages!.find((s) => s.stage === name)!.state, "ready", name);
+    }
+    assert.equal(six.stages!.find((s) => s.stage === "start")!.state, "unknown");
+    // A task with a run record that has no pull request or CI: those stages are unknown too, never not_started.
+    const five = (await getTaskFlow({ task: 5 }, d)).tasks[0];
+    assert.equal(five.stages!.find((s) => s.stage === "ci")!.state, "unknown");
+    assert.equal(five.stages!.find((s) => s.stage === "pull_request")!.state, "unknown");
+});
+
+test("rule 4: a session stage exists only with a native link or id; queued and headless runs say why", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(5, "in_progress"), task(6, "in_progress"), task(7, "in_progress")],
+        exec: async () => runList([
+            run({ task_number: 5, state: "queued", phase: "queued", remote: { available: false, why: "the session has given no claude.ai link yet" } }),
+            run({ task_number: 6, state: "working", phase: "working", remote: { available: false, why: "headless run: no session" } }),
+            run({ task_number: 7, state: "working", phase: "working" }),
+        ]),
+    };
+    const five = (await getTaskFlow({ task: 5 }, d)).tasks[0];
+    assert.deepEqual([five.stages!.find((s) => s.stage === "session")!.state, five.stages!.find((s) => s.stage === "session")!.blocker], ["unknown", "the session has given no claude.ai link yet"]);
+    assert.equal(five.session_id, null);
+    const six = (await getTaskFlow({ task: 6 }, d)).tasks[0];
+    assert.deepEqual([six.stages!.find((s) => s.stage === "session")!.state, six.stages!.find((s) => s.stage === "session")!.blocker], ["unknown", "headless run: no session"]);
+    // A native working session is running by its phase.
+    const seven = (await getTaskFlow({ task: 7 }, d)).tasks[0];
+    assert.equal(seven.stages!.find((s) => s.stage === "session")!.state, "running");
+});
+
+test("rule 5: the review is GitHub's review decision: changes requested fails, approved completes, review required waits", async () => {
+    const pr = (review: string) => ({ state: "OPEN", ci: "passed", failing: [], review, head: "abc", checked: 1798166000 });
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [9, 10, 11, 12].map((n) => task(n, "in_progress")),
+        exec: async () => runList([
+            run({ task_number: 9, state: "waiting_review", pr: PR, pr_now: pr("CHANGES_REQUESTED") }),
+            run({ task_number: 10, state: "waiting_review", pr: PR, pr_now: pr("REVIEW_REQUIRED") }),
+            run({ task_number: 11, state: "complete", phase: "ended", pr: PR, pr_now: { ...pr("APPROVED"), state: "MERGED" } }),
+            run({ task_number: 12, state: "waiting_review", pr: PR, pr_now: pr("") }),
+        ]),
+    };
+    const review = async (n: number) => {
+        const row = (await getTaskFlow({ task: n }, d)).tasks[0];
+        return [row.stages!.find((s) => s.stage === "review")!.state, row.pr];
+    };
+    assert.deepEqual(await review(9), ["failed", PR]);
+    assert.deepEqual(await review(10), ["waiting", PR]);
+    assert.deepEqual(await review(11), ["complete", PR]);
+    assert.deepEqual(await review(12), ["unknown", PR]);
+});
+
+test("rule 3 (explicit): a pull request the run record says is CLOSED is a failed pull request", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(13, "in_progress")],
+        exec: async () => runList([run({ task_number: 13, state: "failed", phase: "ended", pr: PR,
+            pr_now: { state: "CLOSED", ci: "none", failing: [], review: "", head: "abc", checked: 1798166000 } })]),
+    };
+    const row = (await getTaskFlow({ task: 13 }, d)).tasks[0];
+    assert.equal(row.stages!.find((s) => s.stage === "pull_request")!.state, "failed");
+    assert.equal(row.pr, PR);
+});
+
+test("first unknown: a stage with no data (prerequisites) does not hide a known later one that is running", async () => {
+    const d: FlowDeps = {
+        env: { SOLO_AGENT_RUN_RECORDS: "/hub/run_records.py" }, exists: () => true, now: () => new Date(NOW),
+        listTasks: async () => [task(14, "in_progress"), task(15, "in_progress")],
+        exec: async () => runList([
+            run({ task_number: 14, state: "unknown", state_note: "its job is gone without an outcome" }),
+            run({ task_number: 15, state: "working", phase: "working" }),
+        ]),
+    };
+    // Prerequisites have no source here: "no data". The start is unknown with a reason, which is the stage that says more.
+    const fourteen = (await getTaskFlow({ task: 14 }, d)).tasks[0];
+    assert.equal(fourteen.stage, "start");
+    const fifteen = (await getTaskFlow({ task: 15 }, d)).tasks[0];
+    assert.deepEqual([fifteen.state, fifteen.stage], ["running", "session"]);
 });

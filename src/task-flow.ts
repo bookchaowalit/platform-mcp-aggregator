@@ -120,7 +120,11 @@ const taskNumbers = (value: unknown): number[] => (Array.isArray(value) ? value.
 
 // ---------- reading the observations ----------
 
-export type Observations = { sources: Record<SourceName, SourceStatus>; tasks: Map<number, Record<string, unknown>> };
+/** `covered`: per task, the run sources its newest run unit reads (only tasks with a run unit have an entry). */
+export type Observations = {
+    sources: Record<SourceName, SourceStatus>; tasks: Map<number, Record<string, unknown>>;
+    covered?: Map<number, Partial<Record<SourceName, SourceStatus>>>;
+};
 export type FlowDeps = {
     env?: NodeJS.ProcessEnv;
     exists?: (path: string) => boolean;
@@ -212,12 +216,29 @@ export function runTaskNumber(run: Record<string, unknown>): number | null {
     return Number.isInteger(n) && n >= 1 && n <= MAX_TASK ? n : null;
 }
 
+/** The observation keys a run record gives, and the source each one is read from. */
+const RUN_KEYS = ["loop_run", "session", "pr", "ci", "review", "fix"] as const;
+const KEY_SOURCE: Record<(typeof RUN_KEYS)[number], SourceName> = {
+    loop_run: "loop_runs", session: "sessions", pr: "pull_requests", ci: "ci", review: "reviews", fix: "fixes",
+};
+const REVIEW_TEXT: Record<string, string> = {
+    findings: "the pull request has changes requested",
+    pending: "the pull request waits for review",
+    passed: "the pull request is approved",
+};
+
+/** One run record's observations and the time it was written (the run unit of its task). */
+export type RunUnit = { obs: Record<string, unknown>; at: string };
+
 /**
- * What one run record says about its task, as observation records. Only the states the hub names: a run with no pull
- * request says nothing about CI or review, and an unknown state stays unknown. `at` is when it was read.
+ * What one run record says about its task, as observation records. A record says only what its own fields say:
+ * a session exists only with a native link or id (`remote.session` or `remote.url`); the session's running and
+ * finished come from `phase` (and `ended`), not from `state`; the review comes from GitHub's review decision in
+ * `pr_now.review`; anything not said stays unknown.
  */
 export function runObservations(run: Record<string, unknown>, at: string): Record<string, unknown> {
     const state = typeof run.state === "string" ? run.state : "unknown";
+    const phase = typeof run.phase === "string" ? run.phase : "";
     const reason = clean(run.state_note) || clean(run.detail);
     const observed = secTime(run.updated) ?? at;
     const remote = rec(run.remote) ?? {};
@@ -237,11 +258,18 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : state === "failed" ? "failed" : "unknown";
         obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed };
     }
-    const sessionState = state === "queued" || state === "starting" || state === "working" ? "running"
-        : state === "stale" ? "stalled"
-        : waiting || state === "complete" ? "ended"
-        : state === "failed" ? "failed" : "unknown";
-    obs.session = { session_id: remote.session_id, url: remote.url, state: sessionState, last_activity: secTime(run.last_activity), reason, observed_at: observed };
+    if (remote.session || link(remote.url)) {
+        const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
+        // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running session.
+        const sessionState = state === "failed" ? "failed" : state === "stale" ? "stalled" : state === "unknown" ? "unknown"
+            : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
+        obs.session = {
+            session_id: remote.session_id, url: remote.url, state: sessionState, last_activity: secTime(run.last_activity), reason, observed_at: observed,
+        };
+    } else {
+        // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
+        obs.session = { state: "unknown", reason: clean(remote.why) || "the run has no agent session to read", observed_at: observed };
+    }
     if (url) {
         const prState = pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
             : waiting ? "open" : state === "complete" ? "merged" : "unknown";
@@ -251,33 +279,36 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             const ci = pn.ci === "failing" ? "failed" : pn.ci === "running" ? "pending" : pn.ci === "passed" ? "passed" : "unknown";
             obs.ci = { state: ci, failing: Array.isArray(pn.failing) ? pn.failing : [], observed_at: observed };
         }
+        const decision = typeof pn?.review === "string" ? pn.review : "";
+        const review = decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
+            : decision === "REVIEW_REQUIRED" ? "pending" : "unknown";
+        obs.review = { state: review, reason: REVIEW_TEXT[review] ?? "", url, observed_at: observed };
     }
-    if (state === "waiting_review") obs.review = { state: "pending", reason, observed_at: observed };
     return obs;
 }
 
-/** The run records of the hub as the newest run of each task (newest first by start); undefined when the schema is not the run record's. */
-export function parseRunRecords(got: unknown, at: string): Map<number, Record<string, unknown>> | undefined {
+/** The run records of the hub: the newest run of each task as its run unit; undefined when the schema is not the run record's. */
+export function parseRunRecords(got: unknown, at: string): Map<number, RunUnit> | undefined {
     const doc = rec(got);
     if (!doc || doc.schema !== RUN_RECORDS_SCHEMA) return undefined;
     const createdOf = (r: Record<string, unknown>) => (typeof r.created === "number" && Number.isFinite(r.created) ? r.created : 0);
     const runs = (Array.isArray(doc.runs) ? doc.runs : []).map(rec).filter((r): r is Record<string, unknown> => r !== undefined)
         .sort((a, b) => createdOf(b) - createdOf(a)).slice(0, MAX_RUNS);
-    const tasks = new Map<number, Record<string, unknown>>();
+    const units = new Map<number, RunUnit>();
     for (const run of runs) {
         const n = runTaskNumber(run);
-        if (n !== null && !tasks.has(n)) tasks.set(n, { task: n, ...runObservations(run, at) });
+        if (n !== null && !units.has(n)) units.set(n, { obs: runObservations(run, at), at: secTime(run.updated) ?? secTime(run.created) ?? at });
     }
-    return tasks;
+    return units;
 }
 
-type RunRead = { tasks: Map<number, Record<string, unknown>>; status: SourceStatus };
+type RunRead = { units: Map<number, RunUnit>; status: SourceStatus };
 /** The run records as read; undefined when SOLO_AGENT_RUN_RECORDS is not set up for this server. */
 async function readRunRecords(deps: FlowDeps, at: string): Promise<RunRead | undefined> {
     const env = deps.env ?? process.env;
     const path = (env.SOLO_AGENT_RUN_RECORDS ?? "").trim();
     if (!path) return undefined;
-    const failed = (reason: string): RunRead => ({ tasks: new Map(), status: { available: false, observed_at: null, reason } });
+    const failed = (reason: string): RunRead => ({ units: new Map(), status: { available: false, observed_at: null, reason } });
     if (!isAbsolute(path) || !(deps.exists ?? existsSync)(path)) return failed("nothing is installed where SOLO_AGENT_RUN_RECORDS points");
     let raw: string;
     try {
@@ -287,19 +318,54 @@ async function readRunRecords(deps: FlowDeps, at: string): Promise<RunRead | und
     } catch {
         return failed("the hub's run records could not be read");
     }
-    let tasks: Map<number, Record<string, unknown>> | undefined;
+    let units: Map<number, RunUnit> | undefined;
     try {
-        tasks = parseRunRecords(JSON.parse(raw), at);
+        units = parseRunRecords(JSON.parse(raw), at);
     } catch {
         return failed("the hub's run records are not JSON");
     }
-    if (!tasks) return failed(`the hub's run records are not ${RUN_RECORDS_SCHEMA}`);
-    return { tasks, status: { available: true, observed_at: at, reason: "" } };
+    if (!units) return failed(`the hub's run records are not ${RUN_RECORDS_SCHEMA}`);
+    return { units, status: { available: true, observed_at: at, reason: "" } };
+}
+
+/** Every run source of a task with a run unit: read where the run part has its record, else unread (never "not started"). */
+const coverAll = (run: Record<string, unknown>, at: string): Partial<Record<SourceName, SourceStatus>> =>
+    Object.fromEntries(RUN_KEYS.map((k) => [KEY_SOURCE[k], run[k] !== undefined
+        ? { available: true, observed_at: at, reason: "" }
+        : { available: false, observed_at: null, reason: "the newest run of this task does not say this" }]));
+const runIdsOf = (o: Record<string, unknown>): string[] =>
+    [rec(o.loop_run)?.run_id, rec(o.fix)?.run_id].filter((x): x is string => typeof x === "string" && x !== "");
+const prUrlOf = (o: Record<string, unknown>): string => link(rec(o.pr)?.url);
+/** The latest time a snapshot's run records carry (their own `observed_at`), null when none carries one. */
+function latestTime(o: Record<string, unknown>): string | null {
+    let best: string | null = null;
+    for (const v of Object.values(o)) {
+        const t = time(rec(v)?.observed_at);
+        if (t && (best === null || Date.parse(t) > Date.parse(best))) best = t;
+    }
+    return best;
 }
 
 /**
- * The hub's observations: the snapshot or reader, and the run records where they are configured. A source the snapshot
- * reports as unread is never filled by its records; the run records make only the run sources readable.
+ * The run part of one task: a snapshot's run records and the newest run unit are one unit only when they carry the same
+ * run id or the same pull request URL. Otherwise the newer one (by its time) stands alone and the other is dropped.
+ */
+function joinRun(snap: Record<string, unknown>, unit: RunUnit | undefined): Record<string, unknown> {
+    const snapRun = Object.fromEntries(RUN_KEYS.filter((k) => snap[k] !== undefined).map((k) => [k, snap[k]]));
+    if (!unit) return snapRun;
+    if (Object.keys(snapRun).length === 0) return unit.obs;
+    const shared = runIdsOf(snapRun).some((r) => runIdsOf(unit.obs).includes(r))
+        || (prUrlOf(snapRun) !== "" && prUrlOf(snapRun) === prUrlOf(unit.obs));
+    if (shared) return { ...snapRun, ...unit.obs };
+    const snapAt = latestTime(snapRun);
+    if (snapAt !== null && Date.parse(snapAt) > Date.parse(unit.at)) return snapRun;
+    return unit.obs;
+}
+
+/**
+ * The hub's observations: the snapshot or reader, and the run records where they are configured. Non-run sources
+ * (prerequisites, owner decisions) come from the snapshot only. The run records make their sources readable per task,
+ * for the tasks that have a run unit (`covered`); no other task's stages change because of them.
  */
 export async function readObservations(deps: FlowDeps = {}): Promise<Observations> {
     const at = (deps.now ?? (() => new Date()))().toISOString();
@@ -307,16 +373,24 @@ export async function readObservations(deps: FlowDeps = {}): Promise<Observation
     const runs = await readRunRecords(deps, at);
     if (!runs) return snapshot;
     const sources = { ...snapshot.sources };
-    for (const name of RUN_SOURCES) {
-        if (sources[name].available) continue;
-        sources[name] = runs.status.available
-            ? { available: true, observed_at: runs.status.observed_at, reason: "" }
-            : { ...sources[name], reason: [sources[name].reason, runs.status.reason].filter(Boolean).join("; ") };
+    if (!runs.status.available) {
+        for (const name of RUN_SOURCES) {
+            if (!sources[name].available) sources[name] = { ...sources[name], reason: [sources[name].reason, runs.status.reason].filter(Boolean).join("; ") };
+        }
     }
-    // The snapshot's own records, only from the sources it read; then the run records, which say the newest for their task.
-    const tasks = new Map([...snapshot.tasks].map(([n, o]): [number, Record<string, unknown>] => [n, usable(o, snapshot.sources)]));
-    if (runs.status.available) for (const [n, r] of runs.tasks) tasks.set(n, { ...tasks.get(n), ...r });
-    return { sources, tasks };
+    const tasks = new Map<number, Record<string, unknown>>();
+    const covered = new Map<number, Partial<Record<SourceName, SourceStatus>>>();
+    const numbers = new Set([...snapshot.tasks.keys(), ...(runs.status.available ? runs.units.keys() : [])]);
+    for (const n of numbers) {
+        // The snapshot's own records, only from the sources it read.
+        const snap = usable(snapshot.tasks.get(n), snapshot.sources);
+        const unit = runs.status.available ? runs.units.get(n) : undefined;
+        const run = joinRun(snap, unit);
+        const other = Object.fromEntries(Object.entries(snap).filter(([k]) => !(RUN_KEYS as readonly string[]).includes(k)));
+        tasks.set(n, { ...other, ...run });
+        if (unit) covered.set(n, coverAll(run, unit.at));
+    }
+    return { sources, tasks, covered };
 }
 
 /**
@@ -340,10 +414,11 @@ export function runnerObservation(answer: RunnerAnswer, at: string): { obs: Reco
                 ? { obs: { prerequisites: { waiting_on: waiting, observed_at: at }, loop_run: loop("waiting_prerequisites") }, read: ["prerequisites", "loop_runs"] }
                 : { obs: { loop_run: loop("waiting_prerequisites") }, read: ["loop_runs"] };
         }
-        // A blocked task with its pull request's link: the hub blocks it because that pull request was closed without merging.
+        // A blocked task with its pull request's link: the link and the runner's words are kept. The state is closed only when
+        // a source says so; the hub also blocks when GitHub cannot confirm the pull request or the repository or branch differ.
         case "blocked":
             return url
-                ? { obs: { loop_run: loop("blocked"), pr: { url, state: "closed", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
+                ? { obs: { loop_run: loop("blocked"), pr: { url, state: "unknown", observed_at: at } }, read: ["loop_runs", "pull_requests"] }
                 : { obs: { loop_run: loop("blocked") }, read: ["loop_runs"] };
         case "quota_exhausted": case "host_unavailable": case "runner_paused":
             return { obs: { loop_run: loop(answer.outcome) }, read: ["loop_runs"] };
@@ -470,7 +545,7 @@ export function buildStages(
                 ...common, state: "waiting", actor: "the owner or the loop must restart the session", waiting_since: time(session.waiting_since) ?? last, owner: true,
                 blocker: reason || `the agent session is stalled: no activity ${last ? `since ${last}` : "on record"}`,
             }
-            : { ...common, state: "unknown", blocker: "the session source reported a state this read model does not know" }));
+            : { ...common, state: "unknown", blocker: reason || "the session source reported a state this read model does not know" }));
     }
 
     const pr = rec(o.pr);
@@ -581,7 +656,9 @@ export function buildTaskFlow(
     // was not read does not hide them (`milestones.unknown` still counts the stages without data).
     const current = done.state === "complete" || done.state === "skipped" ? (done.state === "skipped" ? done : undefined)
         : furthest ?? applicable.find((s) => s.state === "skipped") ?? applicable.find((s) => s.state === "ready")
-            ?? applicable.find((s) => s.state === "unknown") ?? applicable.find((s) => s.state === "not_started");
+            // An unknown stage that names a reason beats one that only says "no data" (prerequisites first when all are "no data").
+            ?? applicable.find((s) => s.state === "unknown" && !s.blocker.startsWith("no data:")) ?? applicable.find((s) => s.state === "unknown")
+            ?? applicable.find((s) => s.state === "not_started");
     const o = usable(obs, sources);
     const loop = rec(o.loop_run), session = rec(o.session), pr = rec(o.pr), fix = rec(o.fix);
     const observed = stages.map((s) => s.last_observed).filter((t): t is string => !!t).sort();
@@ -668,7 +745,8 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
             : item ? { available: false, observed_at: null, reason: "the Tasks API has no task with this number" }
             : sources.prerequisites;
     };
-    const sourcesOf = (n: number): Record<SourceName, SourceStatus> => ({ ...sources, prerequisites: prerequisitesOf(n) });
+    // A task with a run unit reads its run sources from that unit only; a task without one keeps the snapshot's status.
+    const sourcesOf = (n: number): Record<SourceName, SourceStatus> => ({ ...sources, ...observations.covered?.get(n), prerequisites: prerequisitesOf(n) });
     /** A task's observations, with the prerequisites the Tasks API gives where the snapshot's own source gives none. */
     const withDependencies = (n: number, obs: Record<string, unknown> | undefined): Record<string, unknown> | undefined => {
         const item = answers.get(n);

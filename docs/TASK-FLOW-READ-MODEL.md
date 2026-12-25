@@ -20,7 +20,7 @@ Code: `src/task-flow.ts` (model), `src/tools/task-flow.ts` (tool), `tests/task-f
 |---|---|---|
 | `tasks` | the Tasks API, as `list_tasks` does | task status, title, the `agent:*` tag |
 | `prerequisites`, `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes`, `decisions` | the hub's observations named by `SOLO_AGENT_TASK_FLOW` | everything the snapshot reports as read |
-| `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task: its start, session, pull request, CI while the pull request is open, the review it waits for, and a fix job |
+| `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task, read only as far as its own fields say (see the run records paragraph below) |
 | `prerequisites`, `loop_runs`, `pull_requests` of one task asked for by number, where the observations did not give them (or give no loop record for it) | the hub's targeted runner named by `SOLO_AGENT_TASK_RUNNER` (the reader `run_task_now` uses), asked as a dry run | whether the task would start and, if not, why |
 
 ### The runner's dry run (one task)
@@ -35,7 +35,7 @@ read as follows, and a source it fills carries `only_task` in `sources`: it was 
 | `waiting_prerequisites` | `prerequisites` waiting on the tasks it names; without names, `start` waiting with the runner's blocker |
 | `quota_exhausted`, `host_unavailable`, `runner_paused` | `start` waiting with the runner's blocker |
 | `blocked` without a pull request link | `start` waiting with the runner's blocker |
-| `blocked` with a pull request link | `start` waiting with the runner's blocker, and `pull_request` closed without merging (failed, with the link) |
+| `blocked` with a pull request link | `start` waiting with the runner's blocker; the link is kept, and `pull_request` is unknown (closed only when a source says CLOSED) |
 | `already_running` | `start` running (the run is already going; not a completed start) |
 | `waiting_pr`, `already_completed` with a pull request link | `start` complete, the pull request open or merged |
 | anything else, no answer, or the runner not set up | nothing: the sources stay unavailable |
@@ -47,13 +47,29 @@ The summary rows of the other tasks are not asked about: without the observation
 `sessions`, `ci`, `reviews`, `fixes` and `decisions` come from the observations only.
 
 `SOLO_AGENT_RUN_RECORDS` is an absolute path to `run_records.py` (run as `python3 <file> list --json --days 7`, 30 s limit,
-no shell) or to a `.json` copy of its output. Only the records with the run schema are read. Per task, the newest run
-decides: the run's `task_number`, or for a fix run the branch `agents/task-t<number>` when that is empty. A run's state
-gives: queued = start running; starting, working = start done and session running; stale = session stalled; waiting_ci,
-waiting_review = pull request open (CI from its `pr_now` when read; review pending); complete = pull request merged;
-failed = failed (a closed pull request is failed too); unknown stays unknown. A snapshot record of a source the snapshot
-reports as unread is never used, even when the run records can read that source.
-The run records cover the last 7 days and only this host (no `--all-hosts`): a task with no run in that window is `not_started`.
+no shell) or to a `.json` copy of its output. Only records with the run schema are read. Per task, the newest run is one
+unit: its `task_number`, or for a fix run the branch `agents/task-t<number>` when that is empty. The unit says only what
+its own fields say:
+
+- start: `queued` = running; `starting`, `working`, `stale` = started; `waiting_ci`, `waiting_review` = opened; `complete` =
+  opened; `failed` = failed; any other state = unknown.
+- session: only with a native link or id (`remote.session` or `remote.url`). Otherwise unknown, with the record's
+  `remote.why` as the blocker (queued jobs and headless runs). Running = `phase` `starting` or `working`; finished = `phase`
+  `checking` or `ended`, or `ended` set; `stale` = stalled; `failed` = failed; an unknown state = unknown.
+- pull request: `pr_now.state` (OPEN, MERGED, CLOSED) when GitHub was asked; without it, `waiting_*` = open and `complete` =
+  merged; otherwise unknown. Only an explicit CLOSED is closed.
+- CI: `pr_now.ci` while the pull request is open.
+- review: `pr_now.review`: `CHANGES_REQUESTED` = failed, `APPROVED` = complete, `REVIEW_REQUIRED` = waiting, anything else
+  or absent = unknown. The pull request's link is the evidence.
+- fix (fix runs): running, done (waiting or complete), failed, or unknown.
+
+A snapshot's run records join the unit only with the same run id or the same pull request URL. Otherwise the newer one
+(by its time) stands alone and the other is dropped. Prerequisites and owner decisions always come from the snapshot.
+
+Availability is per task. A task with a run unit reads its run sources from that unit only: a source the unit does not
+say is unknown for that task, never `not_started`. A task without a run unit keeps the snapshot's status, as without the
+run records. The run records cover the last 7 days and only this host (no `--all-hosts`), so an older run or another
+machine's run is not seen: the task then keeps the snapshot's status.
 
 `SOLO_AGENT_TASK_FLOW` is an absolute path. A `.json` file is read as it is (a snapshot or a fixture); any other
 file is run as `python3 <file> --json` (30 s limit, no shell, no other argument) and must print the same JSON.
