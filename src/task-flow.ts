@@ -142,7 +142,6 @@ export type FlowTask = Pick<TaskRecord, "id" | "title" | "status" | "tags" | "up
 /** One found number of the Tasks API's lookup: `blocked_by` are the unfinished tasks it waits for. */
 export type LookedUpTask = { number: number; found: boolean; blocked_by: number[]; blocked_reasons: string[]; task?: FlowTask };
 
-const READ_TIMEOUT_MS = 30_000;
 function execFile(file: string, args: string[], timeoutMs: number): Promise<string> {
     return new Promise((done, fail) => {
         nodeExecFile(file, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => (error ? fail(error) : done(stdout)));
@@ -152,7 +151,10 @@ function execFile(file: string, args: string[], timeoutMs: number): Promise<stri
 /** The run records' window and the most records read (the hub keeps them 30 days; the reader asks for 7). */
 export const RUN_RECORDS_WINDOW_DAYS = 7;
 const MAX_RUNS = 500;
-const RUN_RECORDS_TIMEOUT_MS = 30_000;
+/** The hub's own PR lookup takes up to 30 s plus one 12 s call; the reader waits as long. */
+const RUN_RECORDS_TIMEOUT_MS = 60_000;
+/** The hub's run outcomes whose result is a pull request. */
+const OPENED = new Set(["pr_opened", "fix_pushed", "pr_described"]);
 
 /** The task a run record is for: its `task_number`, else a fix run's branch `agents/task-t<number>`; null when neither names one. */
 export function runTaskNumber(run: Record<string, unknown>): number | null {
@@ -195,30 +197,39 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const checked = secTime(pn?.checked) ?? at;
     const url = link(run.pr);
     const waiting = state === "waiting_ci" || state === "waiting_review";
-    // A live job is queued, starting, working or stale, whatever its phase: a job that is checking and pushing is live too.
-    const live = state === "queued" || state === "starting" || state === "working" || state === "stale";
+    // A job working now is queued, starting or working, whatever its phase (checking and pushing included). A stale job is
+    // not working: it stopped reporting, and never gives a running stage.
+    const working = state === "queued" || state === "starting" || state === "working";
+    const stale = state === "stale";
     // The run's end is when a wait began (the agent stopped and CI or review or merge is waited for), only where it is stated.
     const endedAt = secTime(run.ended);
     const obs: Record<string, unknown> = {};
     // A job that stopped reporting after its session ended (phase checking or ended) is not a stalled session: the session
     // is ended, and the start waits on the agent loop with the time of its last report.
     const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
-    const stoppedWhileChecking = state === "stale" && agentDone;
+    const stoppedWhileChecking = stale && agentDone;
+    // A stale job's wait names what it stopped doing, and when it was last heard from.
+    const stopText = agentDone ? "the job stopped reporting while checking" : "the job stopped reporting";
+    const stoppedAt = stale ? secTime(run.last_activity) : null;
+    const native = !!(remote.session || remote.session_id || link(remote.url));
+    const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
     if (run.kind === "fix") {
-        const fixState = live ? "running" : waiting || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
-        obs.fix = { run_id: run.run_id, state: fixState, reason, observed_at: observed };
+        const fixState = working ? "running" : stale ? "stopped" : waiting || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
+        obs.fix = { run_id: run.run_id, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
     } else {
-        const outcome = stoppedWhileChecking ? "stopped_checking"
-            : live ? "already_running"
-            : waiting ? "opened"
+        // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
+        const outcome = stale ? (native && !agentDone ? "started" : "stopped")
+            : working ? "already_running"
+            // It opened its pull request, whether or not GitHub said how that stands now.
+            : waiting || (state === "unknown" && opened) ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, outcome, reason, observed_at: observed, since: stoppedWhileChecking ? secTime(run.last_activity) : null };
+        obs.loop_run = { run_id: run.run_id, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
     }
-    const native = !!(remote.session || remote.session_id || link(remote.url));
     if (native) {
-        // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running session.
-        const sessionState = state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? "unknown"
+        // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running
+        // session. A run that ended is over whatever the hub could read about its pull request.
+        const sessionState = state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
             : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
         obs.session = {
             session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionState, last_activity: secTime(run.last_activity),
@@ -380,12 +391,12 @@ export function buildStages(
         const reason = clean(loop.reason);
         const common = { last_observed: seen(loop, "start") };
         const facts: StageFacts =
-            outcome === "opened" || outcome === "met_already" ? { ...common, state: "complete" }
+            outcome === "opened" || outcome === "met_already" || outcome === "started" ? { ...common, state: "complete" }
             // The run is already going (a queued or live job): the start is running, not done.
             : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
             : outcome === "failed" ? { ...common, state: "failed", blocker: reason || "the loop run failed", actor: "the agent-tasks loop (next run) or the owner" }
             // The session ended and the job went silent while checking: the agent loop acts, not the owner.
-            : outcome === "stopped_checking" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting while checking", actor: "the agent-tasks loop", since: time(loop.since) }
+            : outcome === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the agent-tasks loop", since: time(loop.since) }
             : { ...common, state: "unknown", blocker: reason || "the loop run's outcome is not known" };
         out.push(stage("start", facts));
     }
@@ -452,6 +463,8 @@ export function buildStages(
         out.push(stage("fix",
             fix.state === "done" ? { ...common, state: "complete" }
             : fix.state === "running" ? { ...common, state: "running", blocker: "a fix job is running" }
+            // A fix job that stopped reporting waits on the agent loop: it is not running, and the owner does not act yet.
+            : fix.state === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the agent-tasks loop", since: time(fix.since) }
             : fix.state === "failed" ? { ...common, state: "failed", blocker: reason || "the fix job could not fix it", actor: "the owner", owner: true }
             : { ...common, state: "unknown", blocker: "the fix source reported a state this read model does not know" }));
     }
@@ -598,6 +611,8 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
         if (item.found && item.task && !listed.has(item.number) && wanted.includes(item.number)) {
             tasks.push({ ...item.task, blocked_reasons: item.blocked_reasons });
             listed.add(item.number);
+            // A task the lookup found is part of the summary's numbers too.
+            numbers.add(item.number);
         }
     }
     // Prerequisites are judged per task, from the Tasks API's answer for it: a task the Tasks API does not know, or did not

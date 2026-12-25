@@ -12,8 +12,8 @@ let available: string[] = [];
 let used: string[] = [];
 const server = new McpServer({ name: "task-flow-reader-fixture", version: "1.0.0" });
 const client = new Client({ name: "task-flow-reader-client", version: "1.0.0" });
-// No hub runner in this test: a dry run would reach the real one. A failing runner leaves its sources as observed.
-registerTaskFlowTools({ server }, { askRunner: async () => { throw new Error("no runner in this test"); } });
+// No settings from this machine: with them the test would run the installed run-record reader.
+registerTaskFlowTools({ server }, { env: {} });
 
 before(async () => {
     overrideTaskStoreForTests((automation) => {

@@ -434,3 +434,48 @@ test("round 9, point 5: the owner queue's full count is given beside the list, w
     const got = await getTaskFlow({}, readsRuns(runs, async () => []));
     assert.deepEqual([got.summary.waiting_on_owner.length, got.summary.waiting_on_owner_total], [100, 101]);
 });
+
+// ---------- round 10 ----------
+
+test("round 10, point 1: a job that stopped reporting never gives a running stage, a fix job included", async () => {
+    for (const phase of ["queued", "starting", "working", "checking"]) for (const kind of ["fix", "targeted"]) for (const remote of [{}, { session_id: SESSION }]) {
+        const d = readsRuns([run({ kind, task_number: 54, run_id: "r54", state: "stale", phase, remote, last_activity: 1798165090 })], async () => [task(54, "in_progress")]);
+        const row = (await getTaskFlow({ task: 54 }, d)).tasks[0];
+        const name = `${kind}, ${phase}, ${"session_id" in remote ? "with" : "without"} a session`;
+        assert.deepEqual(row.stages!.filter((x) => x.state === "running"), [], name);
+        assert.deepEqual([row.state, row.waiting_since], ["waiting", isoOf(1798165090)], name);
+        // Only a session that is still open asks for the owner; otherwise the agent loop takes the job up again.
+        assert.equal(row.waiting_on_owner, "session_id" in remote && phase !== "checking", name);
+    }
+    const fix = (await getTaskFlow({ task: 54 }, readsRuns([run({ kind: "fix", task_number: 54, state: "stale", phase: "checking", last_activity: 1798165090 })],
+        async () => [task(54, "in_progress")]))).tasks[0];
+    assert.deepEqual([fix.stage, fix.blocker, fix.actor], ["fix", "the job stopped reporting while checking", "the agent-tasks loop"]);
+});
+
+test("round 10, point 2: the reader gets longer than the hub's own pull request lookup (30 s plus one 12 s call)", async () => {
+    let timeout = 0;
+    const d = readsRuns([], async () => [task(55)], { exec: async (_file, _args, ms) => { timeout = Number(ms); return runList([]); } });
+    await getTaskFlow({}, d);
+    assert.ok(timeout >= 45_000, `timeout ${timeout}`);
+});
+
+test("round 10, point 3: an ended run keeps its session and start complete when its pull request could not be read", async () => {
+    const d = readsRuns([run({ task_number: 56, run_id: "r56", state: "unknown", phase: "ended", outcome: "pr_opened", pr: PR, pr_now: null,
+        state_note: "its pull request was opened; how it stands now was not read" })], async () => [task(56, "in_progress")]);
+    const row = (await getTaskFlow({ task: 56 }, d)).tasks[0];
+    assert.deepEqual(["start", "session", "pull_request", "ci", "review"].map((n) => stage(row, n).state), ["complete", "complete", "unknown", "unknown", "unknown"]);
+    assert.equal(row.state, "unknown");
+    // A job that is gone without an outcome proves nothing about its session.
+    const gone = await getTaskFlow({ task: 57 }, readsRuns([run({ task_number: 57, state: "unknown", phase: "working" })], async () => [task(57, "in_progress")]));
+    assert.equal(stage(gone.tasks[0], "session").state, "unknown");
+});
+
+test("round 10, point 4: a task only the lookup found is in the summary's numbers", async () => {
+    const got = await getTaskFlow({ task: 58 }, {
+        env: {}, now: () => new Date(NOW), listTasks: async () => { throw new Error("list down"); },
+        lookupTasks: async () => [{ number: 58, found: true, blocked_by: [], blocked_reasons: ["the owner must choose"],
+            task: { id: 58, title: "task 58", status: "blocked", tags: ["agent:claude"], updated_at: null } }],
+    });
+    assert.equal(got.summary.tasks, 1);
+    assert.deepEqual(got.summary.waiting_on_owner, got.tasks[0].waiting_on_owner ? [58] : []);
+});

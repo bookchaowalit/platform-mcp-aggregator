@@ -62,7 +62,7 @@ test("stalled session: the owner must act; the session is the one the run record
         state_note: "its job is alive, but no activity was seen for 25 min" })]));
     assert.deepEqual([flow.state, flow.stage, flow.session_id, flow.waiting_on_owner], ["waiting", "session", SESSION, true]);
     assert.equal(flow.blocker, "its job is alive, but no activity was seen for 25 min");
-    assert.equal(stage("start").state, "running");
+    assert.equal(stage("start").state, "complete"); // it did start; a job that stopped reporting is not running
     // The stalled session's wait began at its last activity, which the run record states.
     assert.equal(flow.waiting_since, new Date(1798165090 * 1000).toISOString());
     // The run does not say whether a pull request exists: that stays unknown, not not_started.
@@ -228,7 +228,7 @@ const STATE_ROWS: Array<{ name: string; over: Record<string, unknown>; stages: [
     { name: "working, checking", over: { state: "working", phase: "checking", state_note: "the agent's turn is over; the job checks and pushes" },
         stages: ["running", "complete", "unknown", "unknown", "unknown"], flow: ["running", "start"] },
     { name: "stale", over: { state: "stale", phase: "working", state_note: "its job is alive, but no activity was seen for 25 min" },
-        stages: ["running", "waiting", "unknown", "unknown", "unknown"], flow: ["waiting", "session"] },
+        stages: ["complete", "waiting", "unknown", "unknown", "unknown"], flow: ["waiting", "session"] },
     { name: "waiting_ci", over: { state: "waiting_ci", phase: "ended", pr: PR, pr_now: { state: "OPEN", ci: "running", failing: [], review: "", head: "h", checked: 1798166000 }, state_note: "checks are running on its pull request" },
         stages: ["complete", "complete", "complete", "waiting", "unknown"], flow: ["waiting", "ci"] },
     { name: "waiting_review", over: { state: "waiting_review", phase: "ended", pr: PR, pr_now: { state: "OPEN", ci: "passed", failing: [], review: "REVIEW_REQUIRED", head: "h", checked: 1798166000 }, state_note: "its checks passed; it waits for review and merge" },
