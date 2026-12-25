@@ -38,3 +38,5 @@ When the runner was called and its answer was lost, the blocker says it is not k
 the next action is to ask with the same `request_id`, not to send the request again; the tool is not marked idempotent.
 
 `task-flow.ts` registers `get_task_flow`: a read-only view of where each agent task stands and what blocks it (a summary of all tasks, filters, and every stage of one task). It joins two read sources: the task itself (Tasks API: its status, and its dependencies by the same lookup as `get_tasks`) and the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (the newest run of each task is the one source of its run stages). A source that is not available makes its stages `unknown`, never progress. Contract and rules: `docs/TASK-FLOW-READ-MODEL.md`.
+
+`openbot-tasks.ts` registers `get_openbot_tasks`: a read-only list, or one receipt, of the task messages the owner's own OpenBot connection sent. It goes through the hub's bridge named by `SOLO_OPENBOT_BRIDGE`, which holds the key, and can call three OpenBot read tools only. What OpenBot does not give is null and named in `unknown`. Contract and gaps: `docs/OPENBOT-TASKS.md`.

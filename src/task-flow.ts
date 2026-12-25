@@ -86,7 +86,7 @@ export type SourceStatus = { available: boolean; observed_at: string | null; rea
 
 // ---------- sanitizing what upstream gave ----------
 
-const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?|\b(?:bearer|basic)\s+)\S+/gi;
+const SECRET = /(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?|\b(?:bearer|basic)\s+)\S+/gi;
 
 /** Plain bounded text: no control characters, nothing that looks like a key, at most `limit` characters. */
 export function clean(value: unknown, limit = 300): string {

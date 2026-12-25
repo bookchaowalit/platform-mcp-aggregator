@@ -16,6 +16,7 @@ operational troubleshooting.
 - [MCP Configuration Fixed](MCP-CONFIGURATION-FIXED.md) — **historical** troubleshooting notes
 - [MCP Dashboard](MCP-DASHBOARD.md) — **historical** snapshot; use MCP Reference for live status
 - [MCP Leantime](MCP-LEANTIME.md) — Leantime integration boundary
+- [OpenBot tasks](OPENBOT-TASKS.md) — what `get_openbot_tasks` reads and what OpenBot does not give
 - [Remote MCP](https://github.com/bookchaowalit/platform-mcp-remote-worker/blob/main/README.md) — authenticated hosted API tools and persistent client setup
 
 Local implementation lives in this repository (`src/`); hosted API transport is in

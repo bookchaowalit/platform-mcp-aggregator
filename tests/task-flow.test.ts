@@ -210,6 +210,7 @@ test("summary covers all agent tasks; filters and paging bound the rows", async 
 
 test("upstream text is bounded and cleaned; only https links without credentials are evidence", async () => {
     assert.equal(clean("failed\u0000 with token=abc123 and ghp_abcdefghijklmnopqrstuvwx"), "failed with token=[redacted] and [redacted]");
+    assert.equal(clean("failed\u0000 with token=abc123 and backup_ghp_abcdefghijklmnopqrstuvwx"), "failed with token=[redacted] and backup_[redacted]");
     const { flow, stage } = await one(720, deps([run({ task_number: 720, run_id: "bad id!", state: "failed", phase: "ended",
         state_note: `password: hunter2 ${"x".repeat(900)}`, pr: "https://user:pw@github.com/a/b/pull/1?token=1" })], {
         lookupTasks: lookup({}),
