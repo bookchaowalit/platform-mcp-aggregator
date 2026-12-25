@@ -245,7 +245,7 @@ test("text and answers are bounded, and a labelled value or a login in a link is
 test("everything from the label of a secret on is cut, whatever form the value has", () => {
     const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
     const fence = "`".repeat(3);
-    const labels = ["PASSWORD", "token", "secret", "passwd", "api_key", "API key", "Authorization", "credentials", "private key", "client_secret", "Passphrase", "รหัสผ่าน"];
+    const labels = ["PASSWORD", "token", "secret", "passwd", "Pwd", "api_key", "API key", "Authorization", "credentials", "private key", "client_secret", "Passphrase", "รหัสผ่าน"];
     const values: Record<string, string> = {
         "unquoted, with spaces": `${one} ${two}`,
         "double quotes": `"${one} ${two}"`,

@@ -74,7 +74,7 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
  * Where the value ends is not worked out, since it can be quoted, escaped, in a block or none of these: the rest of the
  * text goes with it, harmless words too.
  */
-const LABELLED = /(?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?[\\"'`*_~\s]*(?:\([^()\r\n]{0,40}\)[\\"'`*_~\s]*)?[=:][\s\S]*/i;
+const LABELLED = /(?:token|secret|pwd|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?[\\"'`*_~\s]*(?:\([^()\r\n]{0,40}\)[\\"'`*_~\s]*)?[=:][\s\S]*/i;
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {
