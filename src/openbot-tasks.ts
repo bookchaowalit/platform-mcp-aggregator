@@ -126,7 +126,7 @@ function toRow(raw: Record<string, unknown>, now: number, overdueMinutes: number
         finished_at: null,
         error: null,
         blocker: BLOCKER[state] ?? null,
-        mentioned_tasks: mentionedTasks(raw.text),
+        mentioned_tasks: mentionedTasks(cleanText(raw.text, 500)), // only from what may be shown
         text: cleanText(raw.text, 200) || null,
         unknown,
     };

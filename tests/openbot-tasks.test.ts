@@ -295,6 +295,11 @@ test("only a number the text calls a task is a mentioned task", () => {
     assert.deepEqual(mentionedTasks("Task #677, tasks #723 and PR #13; งาน #5; task #677; #9"), [677, 723, 5]);
 });
 
+test("a task number in the part that is cut is not mentioned either", async () => {
+    const { got } = await read({ rows: [row("a", "running", 1, { text: "task #677, Password: x task #723" })] });
+    assert.deepEqual(got.tasks[0].mentioned_tasks, [677]);
+});
+
 test("the tool is read-only, refuses unknown fields, and calls only OpenBot's read tools", async () => {
     const { deps, calls } = openBot({ rows: [row("a", "running", 1)] });
     const server = new McpServer({ name: "fixture", version: "1.0.0" });
