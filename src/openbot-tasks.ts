@@ -70,18 +70,11 @@ const ident = (value: unknown): string | null => (typeof value === "string" && R
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 /**
- * A labelled value: the label (quoted or in Markdown marks), `=` or `:`, then a quoted value, or else everything to the end
- * of that line (where an unquoted value ends cannot be known), or a whole block. The value may start on the next line. An
- * escaped quote does not end a quoted value, and without its closing quote the rest of the text goes: too much rather than
- * too little.
+ * The label of a secret (quoted, in Markdown marks, or with a note in brackets), then `=` or `:`, and everything after it.
+ * Where the value ends is not worked out, since it can be quoted, escaped, in a block or none of these: the rest of the
+ * text goes with it, harmless words too.
  */
-const LABEL = /(?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?(?: ?\([^()\r\n]{0,40}\))?[\\"'`*_~]*\s*[=:]\s*/;
-/** A code block (``` or ~~~) up to a line that starts with the same fence, at least as long, or to the end of the text. */
-const FENCED = /(?:[*_>`\s]|~~(?!~))*?(?<fence>`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:(?<=\n[ \t>]*)\k<fence>[`~]*|$)/;
-/** A YAML block (`|` or `>`) with its indented lines. */
-const YAML_BLOCK = /[`*_~\s]*[|>][+\-\d]{0,3}[ \t]*(?:\r?\n(?:[ \t]+[^\r\n]*|(?=\r?\n)))+/;
-const QUOTED_OR_LINE = /[`*_~>|\s]*(?:\\*"(?:\\[\s\S]?|[^"\\])*(?:"|$)|\\*'(?:\\[\s\S]?|[^'\\])*(?:'|$)|[^\r\n]+)/;
-const LABELLED = new RegExp(`(${LABEL.source})(?:${FENCED.source}|${YAML_BLOCK.source}|${QUOTED_OR_LINE.source})`, "gi");
+const LABELLED = /(?:token|secret|pass[ _-]?(?:word|wd|phrase|code)|(?:api|access|auth|private|signing|encryption)[ _-]?key|credential|authorization|รหัสผ่าน)s?[\\"'`*_~\s]*(?:\([^()\r\n]{0,40}\)[\\"'`*_~\s]*)?[=:][\s\S]*/i;
 
 /** Bounded text without keys. OpenBot redacts its own text first; this is the second pass. */
 export function cleanText(value: unknown, limit: number): string {
@@ -89,7 +82,7 @@ export function cleanText(value: unknown, limit: number): string {
     return clean(value
         .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted]")
         .replace(/:\/\/[^\s/]+@/g, "://[redacted]@")
-        .replace(LABELLED, "$1[redacted]"), limit);
+        .replace(LABELLED, "[rest redacted]"), limit);
 }
 
 /** Empire task numbers the message itself names ("task #677"). A mention, not proof that the work belongs to it. */

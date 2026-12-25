@@ -233,65 +233,52 @@ test("text and answers are bounded, and a labelled value or a login in a link is
     const address = new URL("https://example.test/path");
     address.username = value;
     for (const label of ["api_key", "password", "authorization"]) {
-        const text = `${JSON.stringify({ [label]: value })} ${label}=${value} ${address.href} ${"long ".repeat(200)}`;
+        const text = `${address.href} ${JSON.stringify({ [label]: value })} ${"long ".repeat(200)}`;
         const { got } = await read({ rows: [row("a", "completed", 1, { text, answer: text.repeat(4) })] }, { receipt: "a" });
         assert.ok(!JSON.stringify(got).includes(value), label);
+        assert.match(got.tasks[0].text, /^https:\/\/\[redacted\]@example\.test\/path /);
         assert.ok(got.tasks[0].text.length <= 200 && got.tasks[0].evidence.answer.length <= 2000);
         assert.equal(got.tasks[0].evidence.answer_truncated, true);
     }
 });
 
-test("a quoted value is removed whole: both quotes, = and :, JSON keys, an escaped or missing closing quote", () => {
+test("everything from the label of a secret on is cut, whatever form the value has", () => {
     const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
-    for (const label of ["api_key", "password", "client_secret"]) {
-        for (const key of [label, `"${label}"`, `'${label}'`]) {
-            for (const sign of ["=", ":", " : "]) {
-                for (const q of ['"', "'"]) {
-                    const whole = `${key}${sign}${q}${one} ${two}${q}`;
-                    assert.equal(cleanText(`a ${whole} kept`, 300), `a ${key}${sign}[redacted] kept`);
-                    for (const text of [`${key}${sign}${q}${one} \\${q} ${two}${q} end`, `${key}${sign}${q}${one} ${two}`]) {
-                        const got = cleanText(text, 300);
-                        assert.ok(!got.includes(one) && !got.includes(two), `${key}${sign}${q}`);
-                    }
-                }
-            }
-        }
-        // JSON inside a JSON string: the quotes themselves are escaped.
-        const nested = cleanText(JSON.stringify(JSON.stringify({ [label]: `${one} ${two}` })), 300);
-        assert.ok(!nested.includes(one) && !nested.includes(two), nested);
-    }
-});
-
-test("a value without quotes goes to the end of its line, whatever marks are around it; the next line stays", () => {
-    const [one, two] = [randomBytes(6).toString("hex"), randomBytes(6).toString("hex")];
-    const words = `${one} ${two}`;
     const fence = "`".repeat(3);
-    for (const label of ["Password", "API_KEY", "API key", "api-keys", "Access key", "private key", "Passphrase", "Credentials", "Password (staging)", "รหัสผ่าน", "client secret"]) {
-        for (const lead of [`${label}: `, `${label}=`, `**${label}**: `, `**${label}:** `, `__${label}__ = `, `*${label}*:`, `\`${label}\`: `, `- ~~${label}~~: `, `${label}:\n`]) {
-            for (const value of [words, `"${words}"`, `\`${words}\``, `**${words}**`, `_${words}_`, `~~${words}~~`, `**"${words}"**`, `> ${words}`, `${fence}\n${words}\n${fence}`, `${fence}text\n${words}\n${fence}`,
-                `${fence}\nfirst\n\n${one}\n${two}\n${fence}`, `|\n  ${one}\n\n  ${two}`, `>-\n    ${one}\n    ${two}`, `|\n${words}`,
-                `~~~\n${one}\n${two}\n~~~`, `~~~~text\n${one}\n~~~\n${two}\n~~~~`, `${fence}\`\n${one}\n${fence}\n${two}\n${fence}\``, `${fence}\na${fence}b\n${one}\n~~~\n${two}\n${fence}`]) {
-                const got = cleanText(`before ${lead}${value}\nkept`, 300);
-                assert.ok(!got.includes(one) && !got.includes(two), `${lead}${value} -> ${got}`);
-                assert.ok(got.startsWith("before ") && got.includes(label) && got.endsWith("kept"), got);
-            }
-        }
+    const labels = ["PASSWORD", "token", "secret", "passwd", "api_key", "API key", "Authorization", "credentials", "private key", "client_secret", "Passphrase", "รหัสผ่าน"];
+    const values: Record<string, string> = {
+        "unquoted, with spaces": `${one} ${two}`,
+        "double quotes": `"${one} ${two}"`,
+        "single quotes": `'${one} ${two}'`,
+        "an escaped quote inside": `"${one}\\"${two}"`,
+        "a quote escaped twice": `"${one}\\\\\\"${two}"`,
+        "no closing quote": `"${one} ${two}`,
+        "code": `\`${one} ${two}\``,
+        "bold": `**${one} ${two}**`,
+        "italic": `_${one} ${two}_`,
+        "struck out": `~~${one} ${two}~~`,
+        "quoted lines": `\n> ${one}\n> ${two}`,
+        "a code block": `\n${fence}text\n${one}\n${fence}b\n${two}\n${fence}`,
+        "a tilde block": `\n~~~~\n${one}\n~~~\n${two}\n~~~~`,
+        "a YAML block": `|\n  ${one}\n\n  ${two}`,
+        "a folded YAML block": `>-\n  ${one}\n  ${two}`,
+        "a YAML block with a comment": `| # note\n  ${one}\n  ${two}`,
+    };
+    const leads = labels.flatMap((label) => [["", "="], ["", ": "], ["", " : "], ['"', '": '], ["'", "': "], ["**", "**: "], ["**", ":** "], ["`", "`: "], ["", " (staging): "]]
+        .map(([before, after]) => `${before}${label}${after}`));
+    const table = leads.flatMap((lead) => Object.entries(values).map(([form, value]) => [`${lead}<${form}>`, `${lead}${value}`]));
+    const json = JSON.stringify({ [labels[0]!]: `${one}"${two}` });
+    table.push(["JSON", json], ["JSON in JSON", JSON.stringify(json)], ["JSON in JSON in JSON", JSON.stringify(JSON.stringify(json))]);
+    for (const [name, text] of table) {
+        const got = cleanText(`before ${text}\nafter`, 2000);
+        assert.ok(!got.includes(one) && !got.includes(two), `${name}: ${got}`);
+        assert.ok(got.startsWith("before ") && got.endsWith("[rest redacted]"), `${name}: ${got}`);
     }
-    // Long text full of marks stays quick.
+    // The word alone is no label, and long text full of marks stays quick.
+    assert.equal(cleanText("the token count is 5", 100), "the token count is 5");
     const started = performance.now();
-    cleanText(`password${"*".repeat(50_000)} ${"password ".repeat(5_000)} password:${"` ".repeat(20_000)}`, 100);
+    cleanText(`password${"*".repeat(50_000)} ${"password ".repeat(5_000)}`, 100);
     assert.ok(performance.now() - started < 1000);
-});
-
-test("a quote inside a JSON value does not end it, escaped once or more", () => {
-    const [one, two, three] = [1, 2, 3].map(() => randomBytes(6).toString("hex"));
-    let text = JSON.stringify({ password: `${one}"${two} ${three}` });
-    for (let depth = 1; depth <= 4; depth += 1) {
-        const got = cleanText(`before ${text}`, 500);
-        assert.ok([one, two, three].every((part) => !got.includes(part)), `depth ${depth}: ${got}`);
-        assert.ok(got.startsWith("before "));
-        text = JSON.stringify(text);
-    }
 });
 
 test("an item that is not a task makes the answer bad_answer, not an empty task", async () => {
