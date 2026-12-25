@@ -116,7 +116,7 @@ const link = (value: unknown): string => {
 };
 const id = (value: unknown): string | null => (typeof value === "string" && /^[\w.:-]{1,80}$/.test(value) ? value : typeof value === "number" && Number.isInteger(value) ? String(value) : null);
 const rec = (value: unknown): Record<string, unknown> | undefined => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined);
-const taskNumbers = (value: unknown): number[] => (Array.isArray(value) ? value.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= MAX_TASK).slice(0, 20) : []);
+const taskNumbers = (value: unknown): number[] => (Array.isArray(value) ? value.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= MAX_TASK).slice(0, MAX_DEPENDENCIES) : []);
 
 // ---------- reading the observations ----------
 
@@ -153,6 +153,8 @@ export const RUN_RECORDS_WINDOW_DAYS = 7;
 const MAX_RUNS = 500;
 /** The hub's own PR lookup takes up to 30 s plus one 12 s call; the reader waits as long. */
 const RUN_RECORDS_TIMEOUT_MS = 60_000;
+/** The most unfinished dependencies the Tasks API's lookup returns for one task. */
+const MAX_DEPENDENCIES = 50;
 /** The hub's run outcomes whose result is a pull request. */
 const OPENED = new Set(["pr_opened", "fix_pushed", "pr_described"]);
 
@@ -218,9 +220,8 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const closed = state === "failed" && opened && pn?.state === "CLOSED";
     if (run.kind === "fix") {
         const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
-        // Only the fix job's own words say that another try will not help: the hub tries any other failed fix again, a limited
-        // number of times, and tells the owner itself when it stops.
-        const cannot = run.outcome === "cannot" || /\bCANNOT (FIX|DO):/.test(`${run.detail ?? ""} ${run.state_note ?? ""}`);
+        // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
+        const cannot = run.outcome === "cannot";
         obs.fix = { run_id: run.run_id, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
     } else {
         // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
@@ -261,8 +262,9 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         }
         const decision = pn && typeof pn.review === "string" ? pn.review : "";
         const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
-        // Once the hub confirms the merge, a review that was asked for or not passed before it no longer decides anything.
-        const review = prState === "merged" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
+        // Once GitHub says merged, a review that was asked for or not passed before it no longer decides anything, also when
+        // the hub cannot confirm that this run's commit is in the merge.
+        const review = pn?.state === "MERGED" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
             : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
         obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
             since: review === "pending" ? endedAt : null, observed_at: checked };
@@ -379,13 +381,13 @@ export function buildStages(
     const pre = rec(o.prerequisites);
     if (!pre) out.push(absent("prerequisites"));
     // A missing or malformed list is not "nothing to wait for".
-    else if (!Array.isArray(pre.waiting_on) || pre.waiting_on.length > 20 || taskNumbers(pre.waiting_on).length !== pre.waiting_on.length) {
+    else if (!Array.isArray(pre.waiting_on) || pre.waiting_on.length > MAX_DEPENDENCIES || taskNumbers(pre.waiting_on).length !== pre.waiting_on.length) {
         out.push(stage("prerequisites", { state: "unknown", blocker: "the prerequisites source gave no readable waiting_on list", last_observed: seen(pre, "prerequisites") }));
     } else {
         const waiting = taskNumbers(pre.waiting_on);
         out.push(stage("prerequisites", waiting.length
             ? {
-                state: "waiting", actor: `tasks ${waiting.map((n) => `#${n}`).join(", ")}`, last_observed: seen(pre, "prerequisites"),
+                state: "waiting", actor: `tasks ${waiting.slice(0, 10).map((n) => `#${n}`).join(", ")}${waiting.length > 10 ? ` and ${waiting.length - 10} more` : ""}`, last_observed: seen(pre, "prerequisites"),
                 blocker: `waiting on ${waiting.map((n) => `#${n} (${statusOf(n) ?? "status unknown"})`).join(", ")}`,
             }
             : { state: "complete", last_observed: seen(pre, "prerequisites") }));
@@ -642,6 +644,10 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
             : item ? { available: false, observed_at: null, reason: "the Tasks API has no task with this number" }
             : { available: false, observed_at: null, reason: "the Tasks API did not answer for this task's dependencies" };
     };
+    // The source as a whole is available only when the Tasks API answered for every task of the read model.
+    const unanswered = [...numbers].filter((n) => !answers.get(n)?.found).length;
+    sources.prerequisites = !unanswered ? { available: true, observed_at: now, reason: "" }
+        : { available: false, observed_at: answers.size ? now : null, reason: `the Tasks API gave no dependency answer for ${unanswered} of ${numbers.size} tasks` };
     // A task with a run unit reads its run sources from that unit only; a task without one reads them as the run records gave them.
     const sourcesOf = (n: number): Record<SourceName, SourceStatus> => ({ ...sources, ...observations.covered?.get(n), prerequisites: prerequisitesOf(n) });
     /** A task's observations, with the prerequisites the Tasks API gives it. */

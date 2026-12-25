@@ -563,3 +563,30 @@ test("round 12, point 4: the lookup, read after the list, gives the newer status
     }));
     assert.deepEqual([got.tasks[0].state, got.tasks[0].task_status, got.summary.by_state.complete], ["complete", "done", 1]);
 });
+
+// ---------- round 13 ----------
+
+test("round 13, point 2: an old review does not decide a merged pull request whose merge the hub cannot confirm for this run", async () => {
+    for (const review of ["CHANGES_REQUESTED", "REVIEW_REQUIRED"]) {
+        const d = readsRuns([run({ task_number: 69, state: "unknown", phase: "ended", outcome: "pr_opened", pr: PR, pr_now: { ...OPEN, state: "MERGED", review },
+            state_note: "its pull request is merged, but the commit this run pushed is not seen in it" })], async () => [task(69, "in_progress")]);
+        const row = (await getTaskFlow({ task: 69 }, d)).tasks[0];
+        assert.deepEqual([row.state, row.stage, row.blocker, stage(row, "review").state],
+            ["unknown", "pull_request", "its pull request is merged, but the commit this run pushed is not seen in it", "unknown"], review);
+    }
+});
+
+test("round 13, point 3: every unfinished dependency the Tasks API can return (50) is read as a wait", async () => {
+    const blocked_by = Array.from({ length: 50 }, (_, i) => 200 + i);
+    const got = await getTaskFlow({ task: 70 }, readsRuns([], async () => [task(70)], { lookupTasks: async () => [{ number: 70, found: true, blocked_by, blocked_reasons: [] }] }));
+    assert.deepEqual([got.tasks[0].state, got.tasks[0].stage], ["waiting", "prerequisites"]);
+    assert.match(got.tasks[0].actor, / and 40 more$/);
+});
+
+test("round 13, point 4: the prerequisites source is available in the whole answer when every task was answered, and says how many were not", async () => {
+    const answer = (n: number) => ({ number: n, found: true, blocked_by: [], blocked_reasons: [] });
+    const ask = (lookupTasks: FlowDeps["lookupTasks"]) => getTaskFlow({}, readsRuns([], async () => [task(71), task(72)], { lookupTasks }));
+    assert.deepEqual((await ask(async (ns) => ns.map(answer))).sources.prerequisites, { available: true, observed_at: NOW, reason: "" });
+    const part = (await ask(async () => [answer(71)])).sources.prerequisites;
+    assert.deepEqual([part.available, part.reason], [false, "the Tasks API gave no dependency answer for 1 of 2 tasks"]);
+});
