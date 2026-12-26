@@ -327,25 +327,38 @@ async function readRunRecords(deps: FlowDeps, at: string): Promise<RunRead | und
 }
 
 type FactsRead = { facts: Facts; decisions: SourceStatus; retries: SourceStatus };
-/** What the hub's `task_flow_facts.py` says; each half is unavailable on its own, with the hub's reason. */
+/**
+ * What the hub's `task_flow_facts.py` says; each half is unavailable on its own, with the hub's reason. A half that says
+ * it was read but holds one row of another shape is unavailable as a whole: a dropped row would hide what waits.
+ */
 export function parseFacts(got: unknown): FactsRead | undefined {
     const doc = rec(got);
     if (!doc || doc.schema !== FACTS_SCHEMA) return undefined;
     const d = rec(doc.decisions) ?? {}, r = rec(doc.retries) ?? {};
-    const facts: Facts = { decisions: new Map(), page: link(d.page), retries: new Map() };
-    const status = (half: Record<string, unknown>): SourceStatus => ({
-        available: half.read === true, observed_at: secTime(half.at),
-        reason: clean(half.note) || (half.read === true ? "" : "the hub's facts do not say this"),
-    });
-    for (const q of d.read === true && Array.isArray(d.open) ? d.open.map(rec) : []) {
-        if (!q || !Number.isInteger(q.task) || (q.state !== "open" && q.state !== "answered")) continue;
-        facts.decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
+    const isTask = (n: unknown) => Number.isInteger(n) && (n as number) > 0 && (n as number) <= MAX_TASK;
+    const decisions = new Map<number, Decision>(), retries = new Map<number, string>();
+    let openRead = Array.isArray(d.open), tasksRead = !!rec(r.tasks);
+    for (const row of Array.isArray(d.open) ? d.open : []) {
+        const q = rec(row);
+        // A question without a task number (one an AI filed) belongs to no task here.
+        if (!q || (q.task !== null && !isTask(q.task)) || (q.state !== "open" && q.state !== "answered")) openRead = false;
+        else if (q.task !== null) decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
     }
-    for (const [n, retry] of r.read === true ? Object.entries(rec(r.tasks) ?? {}) : []) {
+    for (const [n, retry] of Object.entries(rec(r.tasks) ?? {})) {
         const at = secTime(rec(retry)?.at);
-        if (/^[1-9]\d*$/.test(n) && at) facts.retries.set(Number(n), at);
+        if (!/^[1-9]\d*$/.test(n) || !isTask(Number(n)) || !at) tasksRead = false;
+        else retries.set(Number(n), at);
     }
-    return { facts, decisions: status(d), retries: status(r) };
+    const status = (half: Record<string, unknown>, shaped: boolean): SourceStatus => ({
+        available: half.read === true && shaped, observed_at: secTime(half.at),
+        reason: half.read === true && !shaped ? "the hub's facts have an unreadable list here"
+            : clean(half.note) || (half.read === true ? "" : "the hub's facts do not say this"),
+    });
+    const said = { decisions: status(d, openRead), retries: status(r, tasksRead) };
+    return {
+        facts: { decisions: said.decisions.available ? decisions : new Map(), page: link(d.page), retries: said.retries.available ? retries : new Map() },
+        ...said,
+    };
 }
 
 async function readFacts(deps: FlowDeps): Promise<FactsRead> {
@@ -438,8 +451,8 @@ export function buildStages(
         out.push(stage("prerequisites", { state: "unknown", blocker: "the prerequisites source gave no readable waiting_on list", last_observed: seen(pre, "prerequisites") }));
     } else {
         const waiting = taskNumbers(pre.waiting_on);
-        // The Tasks API lists only so many: when it says there are more, the count is a lower bound.
-        const more = pre.more === true ? " and more (the Tasks API lists only a part of them)" : "";
+        // The Tasks API lists only so many: when it says there are more, whether the rest is finished is not known.
+        const more = pre.more === true ? " of those listed (the Tasks API lists only a part of the prerequisites)" : "";
         out.push(stage("prerequisites", !waiting.length && more
             ? { state: "unknown", blocker: "none of the listed prerequisites is unfinished, but the Tasks API lists only a part of them", last_observed: seen(pre, "prerequisites") }
             : waiting.length

@@ -32,7 +32,7 @@ the loop's own dry run answers that (`loops.run_task` with `dry_run`).
 | `loop_runs`, `sessions`, `pull_requests`, `ci`, `reviews`, `fixes` | the hub's run records named by `SOLO_AGENT_RUN_RECORDS` (`run_records.py list --json --days 7`, schema `solo-empire.agent-run.v1`) | the newest run of each task, read only as far as its own fields say |
 
 `SOLO_TASK_FLOW_FACTS` is an absolute path to `task_flow_facts.py`, run without arguments. Without it, or when one half of its
-answer was not read (the desk has not run for 3 hours, the queue's state is damaged), that source is `available: false` with the
+answer was not read (the desk has not run for 3 hours, the queue's state is damaged, a row has another shape), that source is `available: false` with the
 reason; when the queue is paused `retries` is available with the pause as its `reason`, and no task has a retry time.
 
 `SOLO_AGENT_RUN_RECORDS` is an absolute path to `run_records.py` (run as `python3 <file> list --json --days 7`, 60 s
@@ -121,7 +121,7 @@ With `lookupTasks` (the same lookup as `get_tasks`, batches of at most 100 numbe
 `prerequisites`. A task the Tasks API does not know, or did not answer for, has no dependency answer: its prerequisites
 stay `unknown`. A prerequisite that is in no list is asked for by number, so an archived one is shown with its status
 (`done, archived`). The Tasks API lists only so many dependencies of a task: when it says there are more, the blocker says that
-the count is only a part, and with none of the listed ones open the stage is `unknown`, never complete. A lookup that fails leaves the task without a dependency answer. A task marked blocked shows the Tasks
+the count is of those listed, and with none of the listed ones open the stage is `unknown`, never complete. A lookup that fails leaves the task without a dependency answer. A task marked blocked shows the Tasks
 API's blocker reasons. When the lookup answered, the `prerequisites` source is available for that task.
 
 A task the lookup found but the list does not hold (the list failed, or it is not listed) takes its record from the lookup:
