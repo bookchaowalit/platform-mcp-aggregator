@@ -89,6 +89,17 @@ test("of several questions about one task the open one counts, in either order",
     }
 });
 
+test("of several questions of the same state the newest counts, in either order", () => {
+    const q = (state: string, since: number | null) => ({ task: 5, question: `${state} ${since}`, state, since });
+    const pick = (open: unknown[]) => parseFacts(facts({ decisions: { read: true, at: T0, note: "", open } }))!.facts.decisions.get(5)?.question;
+    for (const state of ["open", "answered"]) for (const old of [T0, null]) {
+        assert.equal(pick([q(state, T0 + 50), q(state, old)]), `${state} ${T0 + 50}`);
+        assert.equal(pick([q(state, old), q(state, T0 + 50)]), `${state} ${T0 + 50}`);
+    }
+    // An older open one still beats a newer answered one.
+    assert.equal(pick([q("open", T0), q("answered", T0 + 50)]), `open ${T0}`);
+});
+
 test("next_retry: only of a task that is todo and whose run failed", async () => {
     const next = async (status: string, over = {}, said: unknown = facts()) => (await one(5, deps([task(5, status)], [run(over)], said))).row.next_retry;
     assert.equal(await next("todo"), iso(T0 + 6660));

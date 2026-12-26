@@ -344,8 +344,13 @@ export function parseFacts(got: unknown): FactsRead | undefined {
         const q = rec(row);
         // A question without a task number (one an AI filed) belongs to no task here.
         if (!q || (q.task !== null && !isTask(q.task)) || (q.state !== "open" && q.state !== "answered")) openRead = false;
-        // Of several questions about one task an open one counts, wherever it stands in the list: the owner still has to answer.
-        else if (q.task !== null && (q.state === "open" || !decisions.has(q.task as number))) decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
+        else if (q.task !== null) {
+            // Of several questions about one task an open one counts, since the owner still has to answer; then the newest.
+            const next: Decision = { question: clean(q.question), state: q.state, since: secTime(q.since) };
+            const known = decisions.get(q.task as number);
+            const newer = !known || (next.since ?? "") >= (known.since ?? "");
+            if (!known || (next.state === known.state ? newer : next.state === "open")) decisions.set(q.task as number, next);
+        }
     }
     for (const [n, retry] of Object.entries(rec(r.tasks) ?? {})) {
         const at = secTime(rec(retry)?.at);
