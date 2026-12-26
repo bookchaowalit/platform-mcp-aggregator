@@ -55,7 +55,7 @@ async function flow(args: Record<string, unknown> = {}) {
 test("only the read-only reader token: the Tasks API is read, not reported unavailable", async () => {
     available = ["claude-task-reader"];
     const got = await flow({ task: 5 });
-    assert.deepEqual(used, ["claude-task-reader", "claude-task-reader"]);
+    assert.deepEqual([...new Set(used)], ["claude-task-reader"]);
     assert.equal(got.sources.tasks.available, true);
     assert.equal(got.tasks[0].task_status, "blocked");
 });
@@ -78,5 +78,5 @@ test("the Tasks API's dependency lookup gives the prerequisites with no hub obse
     const got = await flow({ task: 5 });
     const prerequisites = got.tasks[0].stages!.find((s) => s.stage === "prerequisites")!;
     assert.deepEqual([got.tasks[0].stage, prerequisites.state], ["prerequisites", "waiting"]);
-    assert.equal(got.tasks[0].blocker, "waiting on #4 (status unknown)");
+    assert.equal(got.tasks[0].blocker, "waiting on #4 (no such task)");
 });

@@ -35,6 +35,7 @@ Tests that need the `ops-toolkit` owner CLI skip clearly when it is absent.
 | Email account registry (`email-accounts.yaml`, personal records) | `SOLO_EMAIL_REGISTRY` (file), else `SOLO_REGISTRY_DIR/registries/` | none: the hub launcher passes its `repository-catalog` folder |
 | Start one agent task now (`run_task_now`): the hub runner `infra/scripts/agent/agent_task_now.py` | `SOLO_AGENT_TASK_RUNNER` (absolute path to the main copy) | none: without it the tool answers `unavailable` and starts nothing |
 | Agent run records (`get_task_flow`, the newest run of each task): `run_records.py list --json --days 7` (`docs/TASK-FLOW-READ-MODEL.md`) | `SOLO_AGENT_RUN_RECORDS` (absolute path to `run_records.py`; the reader command is always run) | none: the run sources stay `unknown` |
+| Task flow facts (`get_task_flow`: open owner decisions, retry times): `task_flow_facts.py` of the hub | `SOLO_TASK_FLOW_FACTS` (absolute path to the script) | none: decisions and retry times stay unknown |
 | OpenBot task status (`get_openbot_tasks`): the hub's OpenBot bridge, a stdio MCP program that holds its own key (`docs/OPENBOT-TASKS.md`) | `SOLO_OPENBOT_BRIDGE` (absolute path; a `.py` file is run with `python3`, anything else is run itself) | none: the tool answers `not_configured` |
 | API endpoints/tokens | `EMPIRE_*_API`, `EMPIRE_AUTOMATION_TOKEN_*`, `EMPIRE_CLIENT_CONFIG` | see `docs/MCP-REFERENCE.md` |
 

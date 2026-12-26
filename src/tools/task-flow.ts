@@ -16,8 +16,8 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
             + "filtered by state, stage, waiting_on_owner, run_id, session_id or pr, paged with limit and offset. With a task "
             + "number: also every stage (prerequisites, start, session, pull_request, ci, review, fix, owner_decision, merge, "
             + "done) with its state (not_started, running, waiting, failed, skipped, complete, unknown), exact blocker "
-            + "and its source, who must act, waiting_since, last_observed and evidence; next_retry is null when "
-            + "no source gives one. milestones counts "
+            + "and its source, who must act, waiting_since, last_observed and evidence; next_retry is the earliest "
+            + "time the queue may try a failed task again, null when it will not or that is not known. milestones counts "
             + "completed stages of those that apply. unknown means the data was not available (see sources): report it as "
             + "unknown, never as progress. A loop run that exited cleanly is not a finished task; only state complete is.",
         inputSchema: taskFlowInputSchema,
@@ -30,6 +30,7 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
                     .map((item) => ({
                         number: item.number, found: item.outcome === "found",
                         blocked_by: item.blocked_by, blocked_reasons: item.blocked_reasons,
+                        more: item.dependencies_truncated === true, archived: !!item.task?.archived_at,
                         // The task record the lookup carries: its status, title and tags answer when the list does not hold it.
                         task: item.task ? { id: item.number, title: item.task.title, status: item.task.status, tags: item.task.tags, updated_at: item.task.updated_at } : undefined,
                     })),

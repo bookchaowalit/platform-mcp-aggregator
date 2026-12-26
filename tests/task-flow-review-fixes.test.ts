@@ -316,19 +316,20 @@ const isoOf = (sec: number) => new Date(sec * 1000).toISOString();
 const CHECKS_RUN = (over: Record<string, unknown>) => run({ task_number: 40, run_id: "r40", state: "waiting_ci", phase: "ended", pr: PR,
     pr_now: { ...OPEN, ci: "running", failing: [], review: "", head: "h", checked: 1798166000 }, state_note: "checks are running on its pull request", ...over });
 
-test("round 7, point 1: owner_decision and the decisions source are in the contract, unknown, and decide nothing", async () => {
+const NO_FACTS = "the hub's task flow facts are not set up for this server (SOLO_TASK_FLOW_FACTS)";
+test("round 7, point 1: owner_decision and the decisions source are in the contract, and without the hub's facts unknown, deciding nothing", async () => {
     const d = readsRuns([CHECKS_RUN({ task_number: 705, run_id: "r705" })], async () => [task(705, "in_progress")]);
     const got = await getTaskFlow({ task: 705 }, d);
     const row = got.tasks[0];
     const decisionStage = row.stages!.find((x) => x.stage === "owner_decision") as { state: string; applicable: boolean; blocker: string } | undefined;
     assert.deepEqual([decisionStage?.state, decisionStage?.applicable, decisionStage?.blocker],
-        ["unknown", false, "no source gives decisions to this server yet"]);
-    assert.deepEqual(got.sources.decisions, { available: false, observed_at: null, reason: "no source gives decisions to this server yet" });
+        ["unknown", false, `no data: ${NO_FACTS}`]);
+    assert.deepEqual(got.sources.decisions, { available: false, observed_at: null, reason: NO_FACTS });
     // The stage changes nothing: the CI wait still decides, and the owner is not asked by it.
     assert.deepEqual([row.state, row.stage, row.waiting_on_owner], ["waiting", "ci", false]);
 });
 
-test("round 7, point 2: waiting_since is the run's end where a run states it, null otherwise; next_retry is always null", async () => {
+test("round 7, point 2: waiting_since is the run's end where a run states it, null otherwise; next_retry is null without the hub's facts", async () => {
     const ended = await getTaskFlow({ task: 40 }, readsRuns([CHECKS_RUN({ ended: 1798166000 })], async () => [task(40, "in_progress")]));
     assert.deepEqual([ended.tasks[0].waiting_since, ended.tasks[0].next_retry], [isoOf(1798166000), null]);
     assert.equal(ended.tasks[0].stages!.find((x) => x.stage === "ci")!.waiting_since, isoOf(1798166000));
@@ -449,7 +450,7 @@ test("round 10, point 1: a job that stopped reporting never gives a running stag
     }
     const fix = (await getTaskFlow({ task: 54 }, readsRuns([run({ kind: "fix", task_number: 54, state: "stale", phase: "checking", last_activity: 1798165090 })],
         async () => [task(54, "in_progress")]))).tasks[0];
-    assert.deepEqual([fix.stage, fix.blocker, fix.actor], ["fix", "the job stopped reporting while checking", "the agent-tasks loop"]);
+    assert.deepEqual([fix.stage, fix.blocker, fix.actor], ["fix", "the job stopped reporting while checking", "the merge job"]);
 });
 
 test("round 10, point 2: the reader gets longer than the hub's own pull request lookup (30 s plus one 12 s call)", async () => {

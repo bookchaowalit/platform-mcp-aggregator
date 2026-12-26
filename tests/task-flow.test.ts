@@ -151,9 +151,9 @@ test("the Tasks API's dependencies stand in for missing prerequisites, in batche
     };
     const many = Array.from({ length: 150 }, (_, i) => task(i + 1));
     const got = await getTaskFlow({ task: 12 }, { env: {}, listTasks: async () => many, lookupTasks, now: () => new Date(NOW) });
-    assert.equal(calls.length, 2);
-    assert.ok(calls.every((c) => c.length <= 100));
-    assert.deepEqual(calls.flat().sort((a, b) => a - b), many.map((t) => t.id));
+    // Two batches, and one question more for the prerequisite that is in no list.
+    assert.deepEqual(calls.map((c) => c.length), [100, 50, 1]);
+    assert.deepEqual(calls.flat().sort((a, b) => a - b), [...many.map((t) => t.id), 670]);
     assert.deepEqual(got.sources.prerequisites, { available: true, observed_at: NOW, reason: "" });
     assert.deepEqual([got.tasks[0].state, got.tasks[0].stage, got.tasks[0].blocker], ["waiting", "prerequisites", "waiting on #670 (status unknown)"]);
     // A task marked blocked: its blocker reasons are shown, not only "marked blocked".
