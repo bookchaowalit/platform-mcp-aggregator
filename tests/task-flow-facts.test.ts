@@ -76,9 +76,20 @@ test("facts that cannot be read leave both sources unknown with the reason, and 
     }
     const quiet = parseFacts(facts({ decisions: { read: false, at: T0, note: "the decision desk has not run lately", open: [{ task: 5, state: "open" }] } }))!;
     assert.deepEqual([quiet.decisions.available, quiet.decisions.reason, quiet.facts.decisions.size], [false, "the decision desk has not run lately", 0]);
-    const bad = parseFacts(facts({ decisions: { read: true, open: [null, { task: "5", state: "open" }, { task: 5, state: "odd" }] },
-        retries: { read: true, tasks: { x: { at: 5 }, 7: { at: "soon" } } } }))!;
-    assert.deepEqual([bad.facts.decisions.size, bad.facts.retries.size], [0, 0]);
+    // Said to be read, but not of the agreed shape: unknown, never "nothing waits". The other half stays.
+    const good = { task: 5, question: "?", state: "open", since: T0 };
+    for (const open of [undefined, {}, [good, null], [good, { task: "6", state: "open" }], [good, { task: 6, state: "odd" }], [good, { state: "open" }]]) {
+        const bad = parseFacts(facts({ decisions: { read: true, at: T0, note: "", open } }))!;
+        assert.deepEqual([bad.decisions.available, bad.facts.decisions.size, bad.retries.available], [false, 0, true], JSON.stringify(open));
+        assert.match(bad.decisions.reason, /unreadable/);
+    }
+    for (const tasks of [undefined, [], { x: { at: T0 } }, { 5: { at: T0 }, 7: { at: "soon" } }, { 7: null }]) {
+        const bad = parseFacts(facts({ retries: { read: true, at: T0, note: "", tasks } }))!;
+        assert.deepEqual([bad.retries.available, bad.facts.retries.size, bad.decisions.available], [false, 0, true], JSON.stringify(tasks));
+    }
+    // A question without a task number is of the agreed shape and belongs to no task.
+    const filed = parseFacts(facts({ decisions: { read: true, at: T0, note: "", open: [good, { ...good, task: null }] } }))!;
+    assert.deepEqual([filed.decisions.available, [...filed.facts.decisions.keys()]], [true, [5]]);
 });
 
 test("a job that failed after its session ended is not a failed session", async () => {
@@ -117,7 +128,7 @@ test("prerequisites: every one counts, a list that is only a part says so, and a
     });
     const blocker = async (n: number) => (await one(n, d)).stage("prerequisites");
     assert.match((await blocker(5)).blocker, /^waiting on 60 tasks: #100 \(todo\), .*#109 \(todo\), 50 more$/);
-    assert.match((await blocker(6)).blocker, /^waiting on 50 tasks and more \(the Tasks API lists only a part of them\): /);
+    assert.match((await blocker(6)).blocker, /^waiting on 50 tasks of those listed \(the Tasks API lists only a part of the prerequisites\): /);
     assert.equal((await blocker(7)).state, "unknown");
     assert.equal((await blocker(8)).blocker, "waiting on #900 (in_progress, archived)");
 });
