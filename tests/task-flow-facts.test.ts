@@ -59,13 +59,19 @@ test("an answered question waits for the desk, and one about a finished task is 
 });
 
 test("an answered question outranks the old failure of a blocked task, but not what still needs the owner or runs", async () => {
-    const answered = facts({ decisions: { read: true, at: T0, note: "", open: [{ task: 5, question: "?", state: "answered", since: T0 }] } });
+    const answered = facts({ decisions: { read: true, at: T0, note: "", open: [{ task: 5, question: "?", state: "answered", since: T0 + 100 }] } });
     const row = async (status: string, runs: Array<Record<string, unknown>>) => (await one(5, deps([task(5, status)], runs, answered))).row;
     const waitsForDesk = ["owner_decision", "waiting", "the decision desk", false];
     for (const over of [{}, { agent_done: true }, { kind: "fix", outcome: "cannot" }, { kind: "fix" }]) {
         const got = await row("blocked", [run(over)]);
         assert.deepEqual([got.stage, got.state, got.actor, got.waiting_on_owner], waitsForDesk, JSON.stringify(over));
     }
+    // What failed after the question was asked, or nobody knows when, is not answered by it.
+    for (const ended of [T0 + 200, null]) assert.equal((await row("blocked", [run({ ended })])).stage, "session", String(ended));
+    const checks = (since: number | null) => run({ state: "waiting_ci", outcome: "pr_opened", pr: PR, pr_stands: { stage: "checks_failed", since, checked: T0 + 900 },
+        pr_now: { state: "OPEN", ci: "failing", review: "", failing: ["build"], checked: T0 + 900 } });
+    assert.equal((await row("blocked", [checks(T0 + 90)])).stage, "owner_decision");
+    for (const since of [T0 + 200, null]) assert.equal((await row("blocked", [checks(since)])).stage, "ci", String(since));
     // A session that is still open and went silent needs the owner, whatever was answered.
     const silent = await row("blocked", [run({ state: "stale", phase: "working", outcome: null, ended: null })]);
     assert.deepEqual([silent.stage, silent.waiting_on_owner], ["session", true]);

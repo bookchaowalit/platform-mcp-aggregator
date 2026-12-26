@@ -168,7 +168,7 @@ Stages, in order: `prerequisites`, `start` (the loop took the task), `session`, 
 `owner_decision` applies only to a task the owner is asked about: `waiting` on the owner while the question is open, `waiting` on
 the decision desk once it is answered and not carried out yet. A question about a task that is done or cancelled is ignored.
 Of several questions about one task an open one counts. While an answer waits to be carried out, a failure of the blocked task
-from before it no longer decides.
+from before the question no longer decides; a later one, or one without a known time, does.
 
 ## Rules
 
