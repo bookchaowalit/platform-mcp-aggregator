@@ -219,6 +219,8 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const stale = state === "stale";
     // The run's end is when it pushed: the wait for CI began then, unless the hub saw it begin again later (`pr_stands`).
     const endedAt = secTime(run.ended);
+    // When the job was over, or last heard from: what it left behind is not newer than this.
+    const overAt = endedAt ?? (stale ? secTime(run.last_activity) : null);
     const obs: Record<string, unknown> = {};
     // A job that stopped reporting after its session ended (phase checking or ended) is not a stalled session: the session
     // is ended, and the start waits on the agent loop with the time of its last report.
@@ -236,7 +238,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
         const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
         // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
         const cannot = run.outcome === "cannot";
-        obs.fix = { run_id: run.run_id, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
+        obs.fix = { run_id: run.run_id, over_at: overAt, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
     } else {
         // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
         const outcome = stale ? (native && !agentDone ? "started" : "stopped")
@@ -245,7 +247,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : waiting || closed || (state === "unknown" && opened) ? "opened"
             : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
+        obs.loop_run = { run_id: run.run_id, over_at: overAt, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
     }
     if (native) {
         // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running
@@ -255,7 +257,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
         obs.session = {
             session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionState, last_activity: secTime(run.last_activity),
-            reason, observed_at: observed, run_id: run.run_id,
+            reason, observed_at: observed, run_id: run.run_id, over_at: overAt,
         };
     } else {
         // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
@@ -342,7 +344,13 @@ export function parseFacts(got: unknown): FactsRead | undefined {
         const q = rec(row);
         // A question without a task number (one an AI filed) belongs to no task here.
         if (!q || (q.task !== null && !isTask(q.task)) || (q.state !== "open" && q.state !== "answered")) openRead = false;
-        else if (q.task !== null) decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
+        else if (q.task !== null) {
+            // Of several questions about one task an open one counts, since the owner still has to answer; then the newest.
+            const next: Decision = { question: clean(q.question), state: q.state, since: secTime(q.since) };
+            const known = decisions.get(q.task as number);
+            const newer = !known || (next.since ?? "") >= (known.since ?? "");
+            if (!known || (next.state === known.state ? newer : next.state === "open")) decisions.set(q.task as number, next);
+        }
     }
     for (const [n, retry] of Object.entries(rec(r.tasks) ?? {})) {
         const at = secTime(rec(retry)?.at);
@@ -597,8 +605,20 @@ export function buildTaskFlow(
 ): TaskFlow & { stages: Stage[] } {
     // A question about a task that is over is only not closed yet.
     const over = task?.status === "done" || task?.status === "cancelled";
-    const stages = buildStages(task, obs, sources, statusOf, over ? undefined : facts?.decisions.get(number), facts?.page);
-    const applicable = stages.filter((s) => s.applicable);
+    const decision = over ? undefined : facts?.decisions.get(number);
+    const stages = buildStages(task, obs, sources, statusOf, decision, facts?.page);
+    // The owner answered what a blocked task was asked about: what went wrong before the question is what the answer is for, so
+    // it no longer decides, nor asks the owner again. What went wrong after it, or at a time nobody stated, still does; so do an
+    // open session that needs the owner, a wait of another kind (its prerequisites) and a job that is running.
+    const asked = task?.status === "blocked" && decision?.state === "answered" ? decision.since : null;
+    const wentWrong: Record<string, unknown> = {
+        start: rec(obs?.loop_run)?.over_at, session: rec(obs?.session)?.over_at, fix: rec(obs?.fix)?.over_at, ci: rec(obs?.ci)?.since,
+    };
+    const settled = (s: Stage) => {
+        const at = time(wentWrong[s.stage]);
+        return !!asked && !!at && at <= asked && (s.state === "failed" || (s.state === "waiting" && !s.owner_action && s.stage !== "ci"));
+    };
+    const applicable = stages.filter((s) => s.applicable && !settled(s));
     const done = stages[stages.length - 1];
     // The first waiting stage decides, unless a failed stage comes before it (a failed stage wins over the waiting ones after
     // it): then the furthest failed stage before it decides. With no waiting stage, the furthest failed stage; with neither,
