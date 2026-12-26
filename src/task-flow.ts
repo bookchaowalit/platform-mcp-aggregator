@@ -342,7 +342,8 @@ export function parseFacts(got: unknown): FactsRead | undefined {
         const q = rec(row);
         // A question without a task number (one an AI filed) belongs to no task here.
         if (!q || (q.task !== null && !isTask(q.task)) || (q.state !== "open" && q.state !== "answered")) openRead = false;
-        else if (q.task !== null) decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
+        // Of several questions about one task an open one counts, wherever it stands in the list: the owner still has to answer.
+        else if (q.task !== null && (q.state === "open" || !decisions.has(q.task as number))) decisions.set(q.task as number, { question: clean(q.question), state: q.state, since: secTime(q.since) });
     }
     for (const [n, retry] of Object.entries(rec(r.tasks) ?? {})) {
         const at = secTime(rec(retry)?.at);
@@ -597,8 +598,14 @@ export function buildTaskFlow(
 ): TaskFlow & { stages: Stage[] } {
     // A question about a task that is over is only not closed yet.
     const over = task?.status === "done" || task?.status === "cancelled";
-    const stages = buildStages(task, obs, sources, statusOf, over ? undefined : facts?.decisions.get(number), facts?.page);
-    const applicable = stages.filter((s) => s.applicable);
+    const decision = over ? undefined : facts?.decisions.get(number);
+    const stages = buildStages(task, obs, sources, statusOf, decision, facts?.page);
+    // The owner answered what a blocked task was asked about: what went wrong before that is what the answer is for, so it no
+    // longer decides, nor asks the owner again. Only an open session that needs the owner, a wait of another kind (its
+    // prerequisites) or a job that is running still does.
+    const answered = task?.status === "blocked" && decision?.state === "answered";
+    const settled = (s: Stage) => answered && (s.state === "failed" || (s.state === "waiting" && !s.owner_action && ["start", "session", "fix"].includes(s.stage)));
+    const applicable = stages.filter((s) => s.applicable && !settled(s));
     const done = stages[stages.length - 1];
     // The first waiting stage decides, unless a failed stage comes before it (a failed stage wins over the waiting ones after
     // it): then the furthest failed stage before it decides. With no waiting stage, the furthest failed stage; with neither,

@@ -58,6 +58,31 @@ test("an answered question waits for the desk, and one about a finished task is 
     assert.deepEqual([done.row.state, done.row.waiting_on_owner, done.stage("owner_decision").applicable], ["complete", false, false]);
 });
 
+test("an answered question outranks the old failure of a blocked task, but not what still needs the owner or runs", async () => {
+    const answered = facts({ decisions: { read: true, at: T0, note: "", open: [{ task: 5, question: "?", state: "answered", since: T0 }] } });
+    const row = async (status: string, runs: Array<Record<string, unknown>>) => (await one(5, deps([task(5, status)], runs, answered))).row;
+    const waitsForDesk = ["owner_decision", "waiting", "the decision desk", false];
+    for (const over of [{}, { agent_done: true }, { kind: "fix", outcome: "cannot" }, { kind: "fix" }]) {
+        const got = await row("blocked", [run(over)]);
+        assert.deepEqual([got.stage, got.state, got.actor, got.waiting_on_owner], waitsForDesk, JSON.stringify(over));
+    }
+    // A session that is still open and went silent needs the owner, whatever was answered.
+    const silent = await row("blocked", [run({ state: "stale", phase: "working", outcome: null, ended: null })]);
+    assert.deepEqual([silent.stage, silent.waiting_on_owner], ["session", true]);
+    const working = await row("blocked", [run({ kind: "fix", state: "working", phase: "working", outcome: null, ended: null })]);
+    assert.deepEqual([working.stage, working.state], ["fix", "running"]);
+    // Not blocked any more: the task's own failure decides as before.
+    assert.equal((await row("todo", [run()])).stage, "session");
+});
+
+test("of several questions about one task the open one counts, in either order", async () => {
+    const q = (state: string) => ({ task: 5, question: state, state, since: T0 });
+    for (const open of [[q("open"), q("answered")], [q("answered"), q("open")]]) {
+        const { row } = await one(5, deps([task(5, "blocked")], [run()], facts({ decisions: { read: true, at: T0, note: "", open } })));
+        assert.deepEqual([row.stage, row.waiting_on_owner, row.blocker], ["owner_decision", true, "waits for the owner's decision: open"]);
+    }
+});
+
 test("next_retry: only of a task that is todo and whose run failed", async () => {
     const next = async (status: string, over = {}, said: unknown = facts()) => (await one(5, deps([task(5, status)], [run(over)], said))).row.next_retry;
     assert.equal(await next("todo"), iso(T0 + 6660));
