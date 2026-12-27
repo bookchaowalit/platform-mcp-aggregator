@@ -7,7 +7,7 @@ import { parseDocument, visit } from "yaml";
 import { architectureRoot, architectureToolsRoot, knowledgeRoot } from "./roots.js";
 
 export const DELIVERY_CONTEXT_CONTRACT = "solo-empire.delivery-context.v1";
-export const DELIVERY_CONTEXT_VIEWS = ["overview", "role", "workflow", "documents", "refinement", "artifact"] as const;
+const DELIVERY_CONTEXT_VIEWS = ["overview", "role", "workflow", "documents", "refinement", "artifact"] as const;
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_OFFSET = 2 * 1024 * 1024;
 const ROLE_ID = /^[a-z][a-z0-9-]{0,99}$/;
@@ -57,7 +57,7 @@ export const deliveryContextQuerySchema = z.object({
 
 export type DeliveryContextQuery = z.input<typeof deliveryContextQuerySchema>;
 type ValidatedQuery = z.output<typeof deliveryContextQuerySchema>;
-export type DeliveryContextResult = Record<string, unknown> & {
+type DeliveryContextResult = Record<string, unknown> & {
     contract: typeof DELIVERY_CONTEXT_CONTRACT;
     status: "ready" | "invalid" | "unavailable";
 };

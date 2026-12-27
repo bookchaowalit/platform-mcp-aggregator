@@ -2,10 +2,9 @@ import { z } from "zod";
 import type { TaskFields, TaskLegacy, TaskStore } from "./task-store.js";
 
 export const taskStatusSchema = z.enum(["todo", "in_progress", "done", "blocked", "cancelled"]);
-export type TaskStatus = z.infer<typeof taskStatusSchema>;
-export const unarchivedTasksWhere = "archived_at IS NULL";
+type TaskStatus = z.infer<typeof taskStatusSchema>;
 
-export interface TaskUpdateFields {
+interface TaskUpdateFields {
     title?: string;
     description?: string;
     status?: TaskStatus;
@@ -85,7 +84,7 @@ export function planTaskUpdate(
     return { fields: planned, legacy };
 }
 
-export type TaskUpdateOutcome = "missing" | "empty" | "updated";
+type TaskUpdateOutcome = "missing" | "empty" | "updated";
 
 /** Shared update path of the MCP tools and the owner CLI; the one place update rules live. */
 export async function updateTask(store: TaskStore, number: number, fields: TaskUpdateFields): Promise<TaskUpdateOutcome> {

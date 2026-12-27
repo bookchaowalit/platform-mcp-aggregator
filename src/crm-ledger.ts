@@ -14,8 +14,8 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { clientValue, validateApiUrl, type FetchLike } from "./task-store.js";
 
-export const LEDGER_URL_KEY = "EMPIRE_CRM_LEDGER_API";
-export const LEDGER_TOKEN_KEY = "EMPIRE_CRM_LEDGER_TOKEN";
+const LEDGER_URL_KEY = "EMPIRE_CRM_LEDGER_API";
+const LEDGER_TOKEN_KEY = "EMPIRE_CRM_LEDGER_TOKEN";
 
 export class LedgerError extends Error {
     constructor(readonly status: number, readonly reason: string) {
@@ -24,10 +24,10 @@ export class LedgerError extends Error {
     }
 }
 
-export type LedgerRow = Record<string, any>;
-export type LedgerTotals = Record<string, number>;
+type LedgerRow = Record<string, any>;
+type LedgerTotals = Record<string, number>;
 
-export interface RevenueFilters {
+interface RevenueFilters {
     since?: string;
     until?: string;
     source_type?: string;

@@ -5,8 +5,8 @@
  */
 import type { CellRecord } from "./cell-store.js";
 
-export type Row = Record<string, any>;
-export type SortKey = [field: string, direction?: "asc" | "desc"];
+type Row = Record<string, any>;
+type SortKey = [field: string, direction?: "asc" | "desc"];
 
 /** SQLite ordering: NULL sorts before any value when ascending. */
 function compareField(a: unknown, b: unknown): number {
@@ -28,7 +28,7 @@ export function sortRows<T extends Row>(rows: T[], ...keys: SortKey[]): T[] {
     });
 }
 
-export function indexById<T extends Row>(rows: T[]): Map<number, T> {
+function indexById<T extends Row>(rows: T[]): Map<number, T> {
     return new Map(rows.map((row) => [Number(row.id), row]));
 }
 

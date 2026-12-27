@@ -10,15 +10,15 @@ import { registryDir } from "./roots.js";
  * unknown) so callers can tell a fact from a guess. The registry stores no secret values, only Infisical paths.
  */
 
-export const EMAIL_ACCOUNTS_SCHEMA = "solo-empire.email-accounts.v1";
-export const CONFIDENCE = ["confirmed", "inferred", "unknown"] as const;
+const EMAIL_ACCOUNTS_SCHEMA = "solo-empire.email-accounts.v1";
+const CONFIDENCE = ["confirmed", "inferred", "unknown"] as const;
 
 type Link = { email: string; evidence: string; confidence: (typeof CONFIDENCE)[number]; checked: string;
     login?: string; secret?: string; seen?: string; notes?: string };
 type Service = { id: string; name: string; category?: string; accounts?: Link[] };
 type Account = { email: string; provider: string; owner?: string; status: string; purpose?: string;
     access?: Record<string, string>; notes?: string };
-export type EmailRegistry = { schema_version: string; updated: string; accounts?: Account[]; services?: Service[] };
+type EmailRegistry = { schema_version: string; updated: string; accounts?: Account[]; services?: Service[] };
 
 export class EmailRegistryError extends Error {}
 
@@ -27,7 +27,7 @@ export class EmailRegistryError extends Error {}
  * (2026-11-12). SOLO_EMAIL_REGISTRY names the file in the owner's private space; without it the server falls back to
  * SOLO_REGISTRY_DIR/registries/email-accounts.yaml (the solo-empire hub copy).
  */
-export function emailRegistryPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+function emailRegistryPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
     if (env.SOLO_EMAIL_REGISTRY) return resolve(env.SOLO_EMAIL_REGISTRY);
     const dir = registryDir(env);
     return dir ? resolve(dir, "registries", "email-accounts.yaml") : undefined;
@@ -68,7 +68,7 @@ export const accountServicesQuerySchema = {
     category: z.string().optional().describe("Only services in this category, e.g. cloud, ai, finance"),
 };
 const querySchema = z.object(accountServicesQuerySchema);
-export type AccountServicesQuery = z.infer<typeof querySchema>;
+type AccountServicesQuery = z.infer<typeof querySchema>;
 
 export function getAccountServices(registry: EmailRegistry, query: AccountServicesQuery) {
     const email = query.email?.toLowerCase();

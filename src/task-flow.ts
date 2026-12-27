@@ -26,7 +26,7 @@ import type { TaskRecord } from "./task-store.js";
 
 export const TASK_FLOW_SCHEMA = "solo-empire.task-flow.v1";
 export const RUN_RECORDS_SCHEMA = "solo-empire.agent-run.v1";
-export const FACTS_SCHEMA = "solo-empire.task-flow-facts.v1";
+const FACTS_SCHEMA = "solo-empire.task-flow-facts.v1";
 
 // No `ready` state: only the targeted runner's dry run could say a task may start now, and that answer is not read here.
 export const STATES = ["not_started", "running", "waiting", "failed", "skipped", "complete", "unknown"] as const;
@@ -64,7 +64,7 @@ export type Stage = {
     waiting_since: string | null;
     evidence: Evidence[];
 };
-export type TaskFlow = {
+type TaskFlow = {
     task: number;
     title: string;
     task_status: string | null;
@@ -132,7 +132,7 @@ const taskNumbers = (value: unknown): number[] => (Array.isArray(value) ? value.
  */
 export type Decision = { question: string; state: "open" | "answered"; since: string | null };
 export type Facts = { decisions: Map<number, Decision>; page: string; retries: Map<number, string> };
-export type Observations = {
+type Observations = {
     facts?: Facts;
     sources: Record<SourceName, SourceStatus>; tasks: Map<number, Record<string, unknown>>;
     covered?: Map<number, Partial<Record<SourceName, SourceStatus>>>;
@@ -164,7 +164,7 @@ function execFile(file: string, args: string[], timeoutMs: number): Promise<stri
 }
 
 /** The run records' window and the most records read (the hub keeps them 30 days; the reader asks for 7). */
-export const RUN_RECORDS_WINDOW_DAYS = 7;
+const RUN_RECORDS_WINDOW_DAYS = 7;
 const MAX_RUNS = 500;
 /** The hub's own PR lookup takes up to 30 s plus one 12 s call; the reader waits as long. */
 const RUN_RECORDS_TIMEOUT_MS = 60_000;
@@ -172,7 +172,7 @@ const RUN_RECORDS_TIMEOUT_MS = 60_000;
 const OPENED = new Set(["pr_opened", "fix_pushed", "pr_described"]);
 
 /** The task a run record is for: its `task_number`, else a fix run's branch `agents/task-t<number>`; null when neither names one. */
-export function runTaskNumber(run: Record<string, unknown>): number | null {
+function runTaskNumber(run: Record<string, unknown>): number | null {
     const direct = run.task_number;
     if (Number.isInteger(direct) && (direct as number) >= 1 && (direct as number) <= MAX_TASK) return direct as number;
     const m = typeof run.branch === "string" ? /^agents\/task-t([1-9]\d*)$/.exec(run.branch) : null;
@@ -192,7 +192,7 @@ const REVIEW_TEXT: Record<string, string> = {
 };
 
 /** One run record's observations and the time it was written (the run unit of its task). */
-export type RunUnit = { obs: Record<string, unknown>; at: string };
+type RunUnit = { obs: Record<string, unknown>; at: string };
 
 /**
  * What one run record says about its task, as observation records. A record says only what its own fields say:
@@ -202,101 +202,169 @@ export type RunUnit = { obs: Record<string, unknown>; at: string };
  * wait the hub's state names. Anything not said stays unknown.
  */
 export function runObservations(run: Record<string, unknown>, at: string): Record<string, unknown> {
-    const state = typeof run.state === "string" ? run.state : "unknown";
-    const phase = typeof run.phase === "string" ? run.phase : "";
-    const reason = clean(run.state_note) || clean(run.detail);
-    const observed = secTime(run.updated) ?? at;
-    const remote = rec(run.remote) ?? {};
-    const pn = rec(run.pr_now);
-    // PR, CI and review are observed when GitHub was asked (pr_now.checked); run.updated is only for the run's own stages.
-    const checked = secTime(pn?.checked) ?? at;
-    const url = link(run.pr);
-    const waiting = state === "waiting_ci" || state === "waiting_review";
-    // Since when the pull request stands so, as the hub saw it change: the run's end is only when the job let go of it.
-    const stands = rec(run.pr_stands);
-    const standsSince = (stage: string) => (stands?.stage === stage ? secTime(stands.since) : null);
-    // A job working now is queued, starting or working, whatever its phase (checking and pushing included). A stale job is
-    // not working: it stopped reporting, and never gives a running stage.
-    const working = state === "queued" || state === "starting" || state === "working";
-    const stale = state === "stale";
-    // The run's end is when it pushed: the wait for CI began then, unless the hub saw it begin again later (`pr_stands`).
-    const endedAt = secTime(run.ended);
-    // When the job was over, or last heard from: what it left behind is not newer than this.
-    const overAt = endedAt ?? (stale ? secTime(run.last_activity) : null);
+    const v = viewOfRun(run, at);
     const obs: Record<string, unknown> = {};
-    // A job that stopped reporting after its session ended (phase checking or ended) is not a stalled session: the session
-    // is ended, and the start waits on the agent loop with the time of its last report.
-    const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
-    const stoppedWhileChecking = stale && agentDone;
-    // A stale job's wait names what it stopped doing, and when it was last heard from.
-    const stopText = agentDone ? "the job stopped reporting while checking" : "the job stopped reporting";
-    const stoppedAt = stale ? secTime(run.last_activity) : null;
-    const native = !!(remote.session || remote.session_id || link(remote.url));
-    const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
-    // A checked document result is an explicit non-PR outcome, not an inference from a missing PR.
-    const documentSaved = run.kind !== "fix" && phase === "ended" && state === "complete"
-        && run.outcome === "result_saved" && (run.pr === null || run.pr === "" || run.pr === undefined);
-    if (documentSaved) obs.document_saved = { observed_at: observed };
-    // The hub calls a run failed when its pull request was closed without merging. The run itself did its work: the failure
-    // belongs to the pull request.
-    const closed = state === "failed" && opened && pn?.state === "CLOSED";
-    if (run.kind === "fix") {
-        const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
-        // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
-        const cannot = run.outcome === "cannot";
-        obs.fix = { run_id: run.run_id, over_at: overAt, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
-    } else {
-        // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
-        const outcome = stale ? (native && !agentDone ? "started" : "stopped")
-            : working ? "already_running"
-            // It opened its pull request, whether or not GitHub said how that stands now.
-            : waiting || closed || (state === "unknown" && opened) ? "opened"
-            : state === "complete" ? (url ? "opened" : run.outcome === "met_already" || documentSaved ? "met_already" : "unknown")
-            : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, over_at: overAt, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
-    }
-    if (native) {
-        // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running
-        // session. A run that ended is over whatever the hub could read about its pull request.
-        // The agent's own turn ended well (`agent_done`): what failed is the job after it (its checks, its push), which the start says.
-        const sessionState = closed || (state === "failed" && run.agent_done === true) ? "ended" : state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
-            : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
-        obs.session = {
-            session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionState, last_activity: secTime(run.last_activity),
-            reason, observed_at: observed, run_id: run.run_id, over_at: overAt,
-        };
-    } else {
-        // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
-        obs.session = { state: "unknown", reason: clean(remote.why) || "the run has no agent session to read", observed_at: observed, run_id: run.run_id };
-    }
-    if (url) {
-        // A merge counts only when the hub says the run is complete (its commit is seen in the merged pull request).
-        const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
-            : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
-            : waiting ? "open" : state === "complete" ? "merged" : "unknown";
-        obs.pr = { url, state: prState, reason, since: prState === "open" ? standsSince("review") : null, observed_at: checked };
+    if (v.documentSaved) obs.document_saved = { observed_at: v.observed };
+    if (run.kind === "fix") obs.fix = fixObservation(v);
+    else obs.loop_run = loopRunObservation(v);
+    obs.session = sessionObservation(v);
+    if (v.url) {
+        const pr = prObservation(v);
+        obs.pr = pr;
         // CI is read only while the pull request is open: a merged one's old failed check is not the flow's blocker.
-        if (prState === "open" && (pn || state === "waiting_ci")) {
-            const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
-                // An empty or unknown answer from GitHub never erases the wait the hub's state names.
-                : state === "waiting_ci" ? "pending" : pn?.ci === "none" ? "none" : "unknown";
-            const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
-            obs.ci = { state: ci, failing, reason: ci === "pending" ? reason : "", url, since: ci === "pending" ? standsSince("ci") ?? endedAt : ci === "failed" ? standsSince("checks_failed") : null, observed_at: checked };
-        }
-        const decision = pn && typeof pn.review === "string" ? pn.review : "";
-        const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
-        // Once GitHub says merged, a review that was asked for or not passed before it no longer decides anything, also when
-        // the hub cannot confirm that this run's commit is in the merge.
-        const review = pn?.state === "MERGED" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
-            : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
-        obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
-            since: review === "pending" ? standsSince("review") : null, observed_at: checked };
+        if (pr.state === "open" && (v.pn || v.state === "waiting_ci")) obs.ci = ciObservation(v);
+        obs.review = reviewObservation(v);
     }
     return obs;
 }
 
+/** What one run record says, worked out once; each rule below reads only the parts it needs. */
+type RunView = {
+    run: Record<string, unknown>;
+    state: string;
+    phase: string;
+    reason: string;
+    observed: string;
+    remote: Record<string, unknown>;
+    pn: Record<string, unknown> | undefined;
+    /** PR, CI and review are observed when GitHub was asked (pr_now.checked); run.updated is only for the run's own stages. */
+    checked: string;
+    url: string;
+    waiting: boolean;
+    /** Since when the pull request stands so, as the hub saw it change: the run's end is only when the job let go of it. */
+    standsSince: (stage: string) => string | null;
+    /** A job working now is queued, starting or working, whatever its phase (checking and pushing included). */
+    working: boolean;
+    /** A stale job is not working: it stopped reporting, and never gives a running stage. */
+    stale: boolean;
+    /** The run's end is when it pushed: the wait for CI began then, unless the hub saw it begin again later (`pr_stands`). */
+    endedAt: string | null;
+    /** When the job was over, or last heard from: what it left behind is not newer than this. */
+    overAt: string | null;
+    /** The session ended (phase checking or ended): a job that stopped reporting after that is not a stalled session. */
+    agentDone: boolean;
+    stoppedWhileChecking: boolean;
+    /** A stale job's wait names what it stopped doing, and when it was last heard from. */
+    stopText: string;
+    stoppedAt: string | null;
+    native: boolean;
+    opened: boolean;
+    /** A checked document result is an explicit non-PR outcome, not an inference from a missing PR. */
+    documentSaved: boolean;
+    /** The hub calls a run failed when its pull request was closed without merging: the failure belongs to the pull request. */
+    closed: boolean;
+};
+
+function viewOfRun(run: Record<string, unknown>, at: string): RunView {
+    const state = typeof run.state === "string" ? run.state : "unknown";
+    const phase = typeof run.phase === "string" ? run.phase : "";
+    const remote = rec(run.remote) ?? {};
+    const pn = rec(run.pr_now);
+    const url = link(run.pr);
+    const stands = rec(run.pr_stands);
+    const stale = state === "stale";
+    const endedAt = secTime(run.ended);
+    const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
+    const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
+    return {
+        run, state, phase, remote, pn, url, stale, endedAt, agentDone, opened,
+        reason: clean(run.state_note) || clean(run.detail),
+        observed: secTime(run.updated) ?? at,
+        checked: secTime(pn?.checked) ?? at,
+        waiting: state === "waiting_ci" || state === "waiting_review",
+        standsSince: (name) => (stands?.stage === name ? secTime(stands.since) : null),
+        working: state === "queued" || state === "starting" || state === "working",
+        overAt: endedAt ?? (stale ? secTime(run.last_activity) : null),
+        stoppedWhileChecking: stale && agentDone,
+        stopText: agentDone ? "the job stopped reporting while checking" : "the job stopped reporting",
+        stoppedAt: stale ? secTime(run.last_activity) : null,
+        native: !!(remote.session || remote.session_id || link(remote.url)),
+        documentSaved: run.kind !== "fix" && phase === "ended" && state === "complete"
+            && run.outcome === "result_saved" && (run.pr === null || run.pr === "" || run.pr === undefined),
+        closed: state === "failed" && opened && pn?.state === "CLOSED",
+    };
+}
+
+function fixObservation(v: RunView): Record<string, unknown> {
+    const fixState = v.working ? "running" : v.stale ? "stopped" : v.waiting || v.closed || v.state === "complete" ? "done" : v.state === "failed" ? "failed" : "unknown";
+    // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
+    const cannot = v.run.outcome === "cannot";
+    return { run_id: v.run.run_id, over_at: v.overAt, cannot, state: fixState, reason: v.stale ? v.reason || v.stopText : v.reason, since: v.stoppedAt, observed_at: v.observed };
+}
+
+function loopRunObservation(v: RunView): Record<string, unknown> {
+    const { state, url, run } = v;
+    // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
+    const outcome = v.stale ? (v.native && !v.agentDone ? "started" : "stopped")
+        : v.working ? "already_running"
+        // It opened its pull request, whether or not GitHub said how that stands now.
+        : v.waiting || v.closed || (state === "unknown" && v.opened) ? "opened"
+        : state === "complete" ? (url ? "opened" : run.outcome === "met_already" || v.documentSaved ? "met_already" : "unknown")
+        : state === "failed" ? "failed" : "unknown";
+    return { run_id: run.run_id, over_at: v.overAt, outcome, reason: v.stale ? v.reason || v.stopText : v.reason, observed_at: v.observed, since: v.stoppedAt };
+}
+
+/**
+ * The session's state. An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a
+ * running session. A run that ended is over whatever the hub could read about its pull request. The agent's own turn ended well
+ * (`agent_done`): what failed is the job after it (its checks, its push), which the start says.
+ */
+function sessionStateOf(v: RunView): string {
+    const { state, phase } = v;
+    return v.closed || (state === "failed" && v.run.agent_done === true) ? "ended" : state === "failed" ? "failed" : v.stoppedWhileChecking ? "ended" : state === "stale" ? "stalled"
+        : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
+        : v.agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
+}
+
+function sessionObservation(v: RunView): Record<string, unknown> {
+    if (v.native) {
+        const { remote } = v;
+        return {
+            session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionStateOf(v), last_activity: secTime(v.run.last_activity),
+            reason: v.reason, observed_at: v.observed, run_id: v.run.run_id, over_at: v.overAt,
+        };
+    }
+    // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
+    return { state: "unknown", reason: clean(v.remote.why) || "the run has no agent session to read", observed_at: v.observed, run_id: v.run.run_id };
+}
+
+function prObservation(v: RunView): { url: string; state: string } & Record<string, unknown> {
+    const { pn, state } = v;
+    // A merge counts only when the hub says the run is complete (its commit is seen in the merged pull request).
+    const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
+        : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
+        : v.waiting ? "open" : state === "complete" ? "merged" : "unknown";
+    return { url: v.url, state: prState, reason: v.reason, since: prState === "open" ? v.standsSince("review") : null, observed_at: v.checked };
+}
+
+function ciObservation(v: RunView): Record<string, unknown> {
+    const { pn } = v;
+    const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
+        // An empty or unknown answer from GitHub never erases the wait the hub's state names.
+        : v.state === "waiting_ci" ? "pending" : pn?.ci === "none" ? "none" : "unknown";
+    const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
+    return {
+        state: ci, failing, reason: ci === "pending" ? v.reason : "", url: v.url,
+        since: ci === "pending" ? v.standsSince("ci") ?? v.endedAt : ci === "failed" ? v.standsSince("checks_failed") : null, observed_at: v.checked,
+    };
+}
+
+function reviewObservation(v: RunView): Record<string, unknown> {
+    const { pn } = v;
+    const decision = pn && typeof pn.review === "string" ? pn.review : "";
+    const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
+    // Once GitHub says merged, a review that was asked for or not passed before it no longer decides anything, also when
+    // the hub cannot confirm that this run's commit is in the merge.
+    const review = pn?.state === "MERGED" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
+        : decision === "REVIEW_REQUIRED" ? "pending" : v.state === "waiting_review" ? "pending" : "unknown";
+    return {
+        state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? v.reason : "", url: v.url,
+        since: review === "pending" ? v.standsSince("review") : null, observed_at: v.checked,
+    };
+}
+
 /** The run records of the hub: the newest run of each task as its run unit; undefined when the schema is not the run record's. */
-export function parseRunRecords(got: unknown, at: string): Map<number, RunUnit> | undefined {
+function parseRunRecords(got: unknown, at: string): Map<number, RunUnit> | undefined {
     const doc = rec(got);
     if (!doc || doc.schema !== RUN_RECORDS_SCHEMA) return undefined;
     const createdOf = (r: Record<string, unknown>) => (typeof r.created === "number" && Number.isFinite(r.created) ? r.created : 0);
@@ -398,7 +466,7 @@ const coverAll = (run: Record<string, unknown>, at: string): Partial<Record<Sour
         ? { available: true, observed_at: time(rec(run[k])?.observed_at) ?? at, reason: "" }
         : { available: false, observed_at: null, reason: "the newest run of this task does not say this" }]));
 /** The run ids a task's chosen run carries (its loop run, its fix run and its session): any of them correlates the task. */
-export function runIdsOf(o: Record<string, unknown>): string[] {
+function runIdsOf(o: Record<string, unknown>): string[] {
     return [rec(o.loop_run)?.run_id, rec(o.fix)?.run_id, rec(o.session)?.run_id].filter((x): x is string => typeof x === "string" && x !== "");
 }
 
@@ -407,7 +475,7 @@ export function runIdsOf(o: Record<string, unknown>): string[] {
  * record (the run unit). A run record makes its sources readable for its task only (`covered`); a task without a run
  * unit has its run sources read as a whole when the run records were read.
  */
-export async function readObservations(deps: FlowDeps = {}): Promise<Observations> {
+async function readObservations(deps: FlowDeps = {}): Promise<Observations> {
     const at = (deps.now ?? (() => new Date()))().toISOString();
     const [runs, known] = await Promise.all([readRunRecords(deps, at), readFacts(deps)]);
     const status: SourceStatus = runs?.status ?? {
@@ -447,161 +515,200 @@ export function buildStages(
     task: FlowTask | undefined, obs: Record<string, unknown> | undefined, sources: Record<SourceName, SourceStatus>,
     statusOf: (n: number) => string | undefined = () => undefined, decision?: Decision, page = "",
 ): Stage[] {
-    const o = obs ?? {};
-    /** Nothing observed for this stage: unknown, with the reason. An absent record is never a proof that nothing started. */
-    const absent = (name: StageName, applicable = true): Stage => {
-        const src = sources[STAGE_SOURCE[name]];
-        return stage(name, src.available
-            ? { state: "unknown", applicable, blocker: name === "prerequisites" ? "the Tasks API gave no dependency answer for this task" : NO_RUN_REASON }
-            : { state: "unknown", applicable, blocker: `no data: ${src.reason}` });
-    };
-    const seen = (r: Record<string, unknown>, name: StageName) => time(r.observed_at) ?? sources[STAGE_SOURCE[name]].observed_at;
-    const out: Stage[] = [];
-    const savedDocument = rec(o.document_saved);
-    const notApplicable = (name: StageName, reason: string) => stage(name, { state: "skipped", applicable: false,
-        blocker: reason, last_observed: time(savedDocument?.observed_at) });
-
-    const pre = rec(o.prerequisites);
-    if (!pre) out.push(absent("prerequisites"));
-    // A missing or malformed list is not "nothing to wait for".
-    else if (!Array.isArray(pre.waiting_on) || taskNumbers(pre.waiting_on).length !== pre.waiting_on.length) {
-        out.push(stage("prerequisites", { state: "unknown", blocker: "the prerequisites source gave no readable waiting_on list", last_observed: seen(pre, "prerequisites") }));
-    } else {
-        const waiting = taskNumbers(pre.waiting_on);
-        // The Tasks API lists only so many: when it says there are more, whether the rest is finished is not known.
-        const more = pre.more === true ? " of those listed (the Tasks API lists only a part of the prerequisites)" : "";
-        out.push(stage("prerequisites", !waiting.length && more
-            ? { state: "unknown", blocker: "none of the listed prerequisites is unfinished, but the Tasks API lists only a part of them", last_observed: seen(pre, "prerequisites") }
-            : waiting.length
-            ? {
-                state: "waiting", actor: `tasks ${waiting.slice(0, 10).map((n) => `#${n}`).join(", ")}${waiting.length > 10 ? ` and ${waiting.length - 10} more` : ""}`, last_observed: seen(pre, "prerequisites"),
-                // The blocker text is cut: the count comes first, so none is lost without a word.
-                blocker: `waiting on ${waiting.length > 10 || more ? `${waiting.length} tasks${more}: ` : ""}${waiting.slice(0, 10).map((n) => `#${n} (${statusOf(n) ?? "status unknown"})`).join(", ")}${waiting.length > 10 ? `, ${waiting.length - 10} more` : ""}`,
-            }
-            : { state: "complete", last_observed: seen(pre, "prerequisites") }));
-    }
-
-    const loop = rec(o.loop_run);
-    if (!loop) out.push(absent("start"));
-    else {
-        const outcome = typeof loop.outcome === "string" ? loop.outcome : "";
-        const reason = clean(loop.reason);
-        const common = { last_observed: seen(loop, "start") };
-        const facts: StageFacts =
-            outcome === "opened" || outcome === "met_already" || outcome === "started" ? { ...common, state: "complete" }
-            // The run is already going (a queued or live job): the start is running, not done.
-            : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
-            : outcome === "failed" ? { ...common, state: "failed", blocker: reason || "the loop run failed", actor: "the agent-tasks loop (next run) or the owner" }
-            // The session ended and the job went silent while checking: the agent loop acts, not the owner.
-            : outcome === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the agent-tasks loop", since: time(loop.since) }
-            : { ...common, state: "unknown", blocker: reason || "the loop run's outcome is not known" };
-        out.push(stage("start", facts));
-    }
-
-    const session = rec(o.session);
-    if (savedDocument && session?.state === "unknown" && !session.session_id && !session.url) {
-        out.push(notApplicable("session", "the document was checked and saved without a native session"));
-    } else if (!session) out.push(absent("session"));
-    else {
-        const s = typeof session.state === "string" ? session.state : "";
-        const last = time(session.last_activity);
-        const common = { last_observed: last ?? seen(session, "session"), evidence: [["session", session.url]] as Array<[string, unknown]> };
-        const reason = clean(session.reason);
-        out.push(stage("session",
-            s === "running" ? { ...common, state: "running" }
-            : s === "ended" ? { ...common, state: "complete" }
-            : s === "failed" ? { ...common, state: "failed", blocker: reason || "the agent session failed", actor: "the agent-tasks loop (next run) or the owner" }
-            : s === "stalled" ? {
-                ...common, state: "waiting", actor: "the owner or the loop must restart the session", owner: true, since: last,
-                blocker: reason || `the agent session is stalled: no activity ${last ? `since ${last}` : "on record"}`,
-            }
-            : { ...common, state: "unknown", blocker: reason || "the session source reported a state this read model does not know" }));
-    }
-
-    const pr = rec(o.pr);
-    const prLink: Array<[string, unknown]> = pr ? [["pull request", pr.url]] : [];
+    const c = stageContext(task, obs ?? {}, sources, statusOf, decision, page);
+    const ci = ciStage(c), review = reviewStage(c);
+    const pr = rec(c.o.pr);
     const prState = pr && typeof pr.state === "string" ? pr.state : "";
-    if (!pr) out.push(savedDocument ? notApplicable("pull_request", "a checked document result does not require a pull request") : absent("pull_request"));
-    else {
-        out.push(stage("pull_request",
-            prState === "open" || prState === "merged" ? { state: "complete", last_observed: seen(pr, "pull_request"), evidence: prLink }
-            : prState === "closed" ? { state: "failed", blocker: "the pull request was closed without merging", actor: "the owner", last_observed: seen(pr, "pull_request"), evidence: prLink, owner: true }
-            : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink }));
-    }
+    return [
+        prerequisitesStage(c), startStage(c), sessionStage(c), pullRequestStage(c), ci, review, fixStage(c), ownerDecisionStage(c),
+        // An open pull request waits for merge only when its review is approved and its CI passed, or it has no checks at all
+        // (the CI stage then stays unknown: it is not claimed to have passed).
+        mergeStage(c, (ci.state === "complete" || rec(c.o.ci)?.state === "none") && review.state === "complete"),
+        doneStage(c, prState),
+    ];
+}
 
-    const ci = rec(o.ci);
-    if (!ci) out.push(savedDocument ? notApplicable("ci", "a checked document result does not require a pull request") : absent("ci"));
-    else {
-        const failing = Array.isArray(ci.failing) ? ci.failing.map((c) => clean(c, 80)).filter(Boolean).slice(0, 10) : [];
-        const reason = clean(ci.reason);
-        const common = { last_observed: seen(ci, "ci"), evidence: [["checks", ci.url]] as Array<[string, unknown]> };
-        out.push(stage("ci",
-            ci.state === "passed" ? { ...common, state: "complete" }
-            : ci.state === "pending" ? { ...common, state: "waiting", blocker: reason || "CI checks are still running", actor: "CI", since: time(ci.since) }
-            : ci.state === "failed" ? { ...common, state: "failed", blocker: failing.length ? `failing checks: ${failing.join(", ")}` : "CI checks failed", actor: "the fix job or the owner", since: time(ci.since) }
-            : ci.state === "none" ? { ...common, state: "unknown", blocker: "no checks are reported on the pull request" }
-            : { ...common, state: "unknown", blocker: "the CI source reported a state this read model does not know" }));
-    }
+/** What every stage rule reads: the task, its observations and the sources, with the helpers for a stage nothing was observed for. */
+type StageContext = {
+    task: FlowTask | undefined;
+    o: Record<string, unknown>;
+    sources: Record<SourceName, SourceStatus>;
+    statusOf: (n: number) => string | undefined;
+    decision: Decision | undefined;
+    page: string;
+    savedDocument: Record<string, unknown> | undefined;
+    /** Nothing observed for this stage: unknown, with the reason. An absent record is never a proof that nothing started. */
+    absent: (name: StageName, applicable?: boolean) => Stage;
+    seen: (r: Record<string, unknown>, name: StageName) => string | null;
+    notApplicable: (name: StageName, reason: string) => Stage;
+};
 
-    const review = rec(o.review);
-    if (!review) out.push(savedDocument ? notApplicable("review", "a checked document result does not require a pull request") : absent("review"));
-    else {
-        const reason = clean(review.reason);
-        const common = { last_observed: seen(review, "review"), evidence: [["review", review.url]] as Array<[string, unknown]> };
-        out.push(stage("review",
-            review.state === "passed" ? { ...common, state: "complete" }
-            : review.state === "pending" ? { ...common, state: "waiting", blocker: reason || "the review has not run yet", actor: "the reviewer", since: time(review.since) }
-            : review.state === "findings" ? { ...common, state: "failed", blocker: reason || "the review found something to fix", actor: "the fix job or the owner" }
-            : { ...common, state: "unknown", blocker: "the review source reported a state this read model does not know" }));
-    }
+function stageContext(
+    task: FlowTask | undefined, o: Record<string, unknown>, sources: Record<SourceName, SourceStatus>,
+    statusOf: (n: number) => string | undefined, decision: Decision | undefined, page: string,
+): StageContext {
+    const savedDocument = rec(o.document_saved);
+    return {
+        task, o, sources, statusOf, decision, page, savedDocument,
+        absent: (name, applicable = true) => {
+            const src = sources[STAGE_SOURCE[name]];
+            return stage(name, src.available
+                ? { state: "unknown", applicable, blocker: name === "prerequisites" ? "the Tasks API gave no dependency answer for this task" : NO_RUN_REASON }
+                : { state: "unknown", applicable, blocker: `no data: ${src.reason}` });
+        },
+        seen: (r, name) => time(r.observed_at) ?? sources[STAGE_SOURCE[name]].observed_at,
+        notApplicable: (name, reason) => stage(name, { state: "skipped", applicable: false, blocker: reason, last_observed: time(savedDocument?.observed_at) }),
+    };
+}
 
-    const fix = rec(o.fix);
-    if (!fix) out.push(stage("fix", { state: "unknown", applicable: false, blocker: sources.fixes.available ? "the newest run of this task is not a fix run" : `no data: ${sources.fixes.reason}` }));
-    else {
-        const reason = clean(fix.reason);
-        const common = { last_observed: seen(fix, "fix") };
-        out.push(stage("fix",
-            fix.state === "done" ? { ...common, state: "complete" }
-            : fix.state === "running" ? { ...common, state: "running", blocker: "a fix job is running" }
-            // A fix job that stopped reporting waits on the merge job, which starts the fix jobs: it is not running, and the owner does not act yet.
-            : fix.state === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the merge job", since: time(fix.since) }
-            : fix.state === "failed" && fix.cannot === true ? { ...common, state: "failed", blocker: reason || "the fix job could not fix it", actor: "the owner", owner: true }
-            : fix.state === "failed" ? { ...common, state: "failed", blocker: reason || "the fix job failed", actor: "the merge job (it tries again a limited number of times, then tells the owner)" }
-            : { ...common, state: "unknown", blocker: "the fix source reported a state this read model does not know" }));
+function prerequisitesStage(c: StageContext): Stage {
+    const pre = rec(c.o.prerequisites);
+    if (!pre) return c.absent("prerequisites");
+    // A missing or malformed list is not "nothing to wait for".
+    if (!Array.isArray(pre.waiting_on) || taskNumbers(pre.waiting_on).length !== pre.waiting_on.length) {
+        return stage("prerequisites", { state: "unknown", blocker: "the prerequisites source gave no readable waiting_on list", last_observed: c.seen(pre, "prerequisites") });
     }
+    const waiting = taskNumbers(pre.waiting_on);
+    // The Tasks API lists only so many: when it says there are more, whether the rest is finished is not known.
+    const more = pre.more === true ? " of those listed (the Tasks API lists only a part of the prerequisites)" : "";
+    return stage("prerequisites", !waiting.length && more
+        ? { state: "unknown", blocker: "none of the listed prerequisites is unfinished, but the Tasks API lists only a part of them", last_observed: c.seen(pre, "prerequisites") }
+        : waiting.length
+        ? {
+            state: "waiting", actor: `tasks ${waiting.slice(0, 10).map((n) => `#${n}`).join(", ")}${waiting.length > 10 ? ` and ${waiting.length - 10} more` : ""}`, last_observed: c.seen(pre, "prerequisites"),
+            // The blocker text is cut: the count comes first, so none is lost without a word.
+            blocker: `waiting on ${waiting.length > 10 || more ? `${waiting.length} tasks${more}: ` : ""}${waiting.slice(0, 10).map((n) => `#${n} (${c.statusOf(n) ?? "status unknown"})`).join(", ")}${waiting.length > 10 ? `, ${waiting.length - 10} more` : ""}`,
+        }
+        : { state: "complete", last_observed: c.seen(pre, "prerequisites") });
+}
 
-    // The stage applies only to a task the owner is asked about. An answer the desk has not carried out yet is not the owner's wait.
-    out.push(stage("owner_decision", decision?.state === "open"
+function startStage(c: StageContext): Stage {
+    const loop = rec(c.o.loop_run);
+    if (!loop) return c.absent("start");
+    const outcome = typeof loop.outcome === "string" ? loop.outcome : "";
+    const reason = clean(loop.reason);
+    const common = { last_observed: c.seen(loop, "start") };
+    const facts: StageFacts =
+        outcome === "opened" || outcome === "met_already" || outcome === "started" ? { ...common, state: "complete" }
+        // The run is already going (a queued or live job): the start is running, not done.
+        : outcome === "already_running" ? { ...common, state: "running", blocker: reason || "the loop run for this task is already running" }
+        : outcome === "failed" ? { ...common, state: "failed", blocker: reason || "the loop run failed", actor: "the agent-tasks loop (next run) or the owner" }
+        // The session ended and the job went silent while checking: the agent loop acts, not the owner.
+        : outcome === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the agent-tasks loop", since: time(loop.since) }
+        : { ...common, state: "unknown", blocker: reason || "the loop run's outcome is not known" };
+    return stage("start", facts);
+}
+
+function sessionStage(c: StageContext): Stage {
+    const session = rec(c.o.session);
+    if (c.savedDocument && session?.state === "unknown" && !session.session_id && !session.url) {
+        return c.notApplicable("session", "the document was checked and saved without a native session");
+    }
+    if (!session) return c.absent("session");
+    const s = typeof session.state === "string" ? session.state : "";
+    const last = time(session.last_activity);
+    const common = { last_observed: last ?? c.seen(session, "session"), evidence: [["session", session.url]] as Array<[string, unknown]> };
+    const reason = clean(session.reason);
+    return stage("session",
+        s === "running" ? { ...common, state: "running" }
+        : s === "ended" ? { ...common, state: "complete" }
+        : s === "failed" ? { ...common, state: "failed", blocker: reason || "the agent session failed", actor: "the agent-tasks loop (next run) or the owner" }
+        : s === "stalled" ? {
+            ...common, state: "waiting", actor: "the owner or the loop must restart the session", owner: true, since: last,
+            blocker: reason || `the agent session is stalled: no activity ${last ? `since ${last}` : "on record"}`,
+        }
+        : { ...common, state: "unknown", blocker: reason || "the session source reported a state this read model does not know" });
+}
+
+function pullRequestStage(c: StageContext): Stage {
+    const pr = rec(c.o.pr);
+    if (!pr) return c.savedDocument ? c.notApplicable("pull_request", "a checked document result does not require a pull request") : c.absent("pull_request");
+    const prState = typeof pr.state === "string" ? pr.state : "";
+    const prLink: Array<[string, unknown]> = [["pull request", pr.url]];
+    return stage("pull_request",
+        prState === "open" || prState === "merged" ? { state: "complete", last_observed: c.seen(pr, "pull_request"), evidence: prLink }
+        : prState === "closed" ? { state: "failed", blocker: "the pull request was closed without merging", actor: "the owner", last_observed: c.seen(pr, "pull_request"), evidence: prLink, owner: true }
+        : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink });
+}
+
+function ciStage(c: StageContext): Stage {
+    const ci = rec(c.o.ci);
+    if (!ci) return c.savedDocument ? c.notApplicable("ci", "a checked document result does not require a pull request") : c.absent("ci");
+    const failing = Array.isArray(ci.failing) ? ci.failing.map((f) => clean(f, 80)).filter(Boolean).slice(0, 10) : [];
+    const reason = clean(ci.reason);
+    const common = { last_observed: c.seen(ci, "ci"), evidence: [["checks", ci.url]] as Array<[string, unknown]> };
+    return stage("ci",
+        ci.state === "passed" ? { ...common, state: "complete" }
+        : ci.state === "pending" ? { ...common, state: "waiting", blocker: reason || "CI checks are still running", actor: "CI", since: time(ci.since) }
+        : ci.state === "failed" ? { ...common, state: "failed", blocker: failing.length ? `failing checks: ${failing.join(", ")}` : "CI checks failed", actor: "the fix job or the owner", since: time(ci.since) }
+        : ci.state === "none" ? { ...common, state: "unknown", blocker: "no checks are reported on the pull request" }
+        : { ...common, state: "unknown", blocker: "the CI source reported a state this read model does not know" });
+}
+
+function reviewStage(c: StageContext): Stage {
+    const review = rec(c.o.review);
+    if (!review) return c.savedDocument ? c.notApplicable("review", "a checked document result does not require a pull request") : c.absent("review");
+    const reason = clean(review.reason);
+    const common = { last_observed: c.seen(review, "review"), evidence: [["review", review.url]] as Array<[string, unknown]> };
+    return stage("review",
+        review.state === "passed" ? { ...common, state: "complete" }
+        : review.state === "pending" ? { ...common, state: "waiting", blocker: reason || "the review has not run yet", actor: "the reviewer", since: time(review.since) }
+        : review.state === "findings" ? { ...common, state: "failed", blocker: reason || "the review found something to fix", actor: "the fix job or the owner" }
+        : { ...common, state: "unknown", blocker: "the review source reported a state this read model does not know" });
+}
+
+function fixStage(c: StageContext): Stage {
+    const fix = rec(c.o.fix);
+    if (!fix) return stage("fix", { state: "unknown", applicable: false, blocker: c.sources.fixes.available ? "the newest run of this task is not a fix run" : `no data: ${c.sources.fixes.reason}` });
+    const reason = clean(fix.reason);
+    const common = { last_observed: c.seen(fix, "fix") };
+    return stage("fix",
+        fix.state === "done" ? { ...common, state: "complete" }
+        : fix.state === "running" ? { ...common, state: "running", blocker: "a fix job is running" }
+        // A fix job that stopped reporting waits on the merge job, which starts the fix jobs: it is not running, and the owner does not act yet.
+        : fix.state === "stopped" ? { ...common, state: "waiting", blocker: reason || "the job stopped reporting", actor: "the merge job", since: time(fix.since) }
+        : fix.state === "failed" && fix.cannot === true ? { ...common, state: "failed", blocker: reason || "the fix job could not fix it", actor: "the owner", owner: true }
+        : fix.state === "failed" ? { ...common, state: "failed", blocker: reason || "the fix job failed", actor: "the merge job (it tries again a limited number of times, then tells the owner)" }
+        : { ...common, state: "unknown", blocker: "the fix source reported a state this read model does not know" });
+}
+
+/** The stage applies only to a task the owner is asked about. An answer the desk has not carried out yet is not the owner's wait. */
+function ownerDecisionStage(c: StageContext): Stage {
+    const { decision, sources } = c;
+    return stage("owner_decision", decision?.state === "open"
         ? { state: "waiting", blocker: `waits for the owner's decision: ${decision.question || "see the decision page"}`, actor: "the owner", owner: true,
-            since: decision.since, last_observed: sources.decisions.observed_at, evidence: [["decision page", page]] }
+            since: decision.since, last_observed: sources.decisions.observed_at, evidence: [["decision page", c.page]] }
         : decision ? { state: "waiting", blocker: "the owner answered; the decision desk carries the answer out at its next run", actor: "the decision desk",
             since: decision.since, last_observed: sources.decisions.observed_at }
         : sources.decisions.available ? { state: "not_started", applicable: false, last_observed: sources.decisions.observed_at }
-        : { state: "unknown", applicable: false, blocker: `no data: ${sources.decisions.reason}` }));
-    // An open pull request waits for merge only when its review is approved and its CI passed, or it has no checks at all
-    // (the CI stage then stays unknown: it is not claimed to have passed).
-    const approvedAndPassed = (out.find((s) => s.stage === "ci")?.state === "complete" || ci?.state === "none") && out.find((s) => s.stage === "review")?.state === "complete";
-    if (!pr) out.push(savedDocument ? notApplicable("merge", "a checked document result does not require a pull request") : absent("merge"));
-    else {
-        out.push(stage("merge",
-            prState === "merged" ? { state: "complete", last_observed: seen(pr, "merge"), evidence: prLink }
-            : prState === "open" ? (approvedAndPassed
-                ? { state: "waiting", blocker: clean(pr.reason) || "the pull request is approved and its checks passed; it waits to be merged", actor: "the merge job or the owner", since: time(pr.since), last_observed: seen(pr, "merge"), evidence: prLink }
-                : { state: "not_started", last_observed: seen(pr, "merge"), evidence: prLink })
-            : prState === "closed" ? { state: "skipped", blocker: "the pull request was closed without merging", last_observed: seen(pr, "merge"), evidence: prLink }
-            : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink }));
-    }
+        : { state: "unknown", applicable: false, blocker: `no data: ${sources.decisions.reason}` });
+}
 
+function mergeStage(c: StageContext, approvedAndPassed: boolean): Stage {
+    const pr = rec(c.o.pr);
+    if (!pr) return c.savedDocument ? c.notApplicable("merge", "a checked document result does not require a pull request") : c.absent("merge");
+    const prState = typeof pr.state === "string" ? pr.state : "";
+    const prLink: Array<[string, unknown]> = [["pull request", pr.url]];
+    return stage("merge",
+        prState === "merged" ? { state: "complete", last_observed: c.seen(pr, "merge"), evidence: prLink }
+        : prState === "open" ? (approvedAndPassed
+            ? { state: "waiting", blocker: clean(pr.reason) || "the pull request is approved and its checks passed; it waits to be merged", actor: "the merge job or the owner", since: time(pr.since), last_observed: c.seen(pr, "merge"), evidence: prLink }
+            : { state: "not_started", last_observed: c.seen(pr, "merge"), evidence: prLink })
+        : prState === "closed" ? { state: "skipped", blocker: "the pull request was closed without merging", last_observed: c.seen(pr, "merge"), evidence: prLink }
+        : { state: "unknown", blocker: clean(pr.reason) || "the pull request source reported a state this read model does not know", evidence: prLink });
+}
+
+function doneStage(c: StageContext, prState: string): Stage {
+    const { task, sources } = c;
     const tasksSeen = sources.tasks.observed_at;
-    out.push(stage("done",
+    return stage("done",
         !task ? (!sources.tasks.available ? { state: "unknown", blocker: `no data: ${sources.tasks.reason}` }
             : { state: "unknown", blocker: "the Tasks API has no task with this number", last_observed: tasksSeen })
         : task.status === "done" ? { state: "complete", last_observed: time(task.updated_at) ?? tasksSeen }
         : task.status === "cancelled" ? { state: "skipped", blocker: "the task was cancelled", last_observed: tasksSeen }
         : task.status === "blocked" ? { state: "waiting", blocker: task.blocked_reasons?.length ? `the task is marked blocked: ${clean(task.blocked_reasons.join("; "))}` : "the task is marked blocked", actor: "the owner", last_observed: tasksSeen, owner: true }
         : prState === "merged" ? { state: "waiting", blocker: "the pull request is merged and the task is not marked done", actor: "the agent-tasks loop or the owner", last_observed: tasksSeen }
-        : { state: "not_started", last_observed: tasksSeen }));
-    return out;
+        : { state: "not_started", last_observed: tasksSeen });
 }
 
 const ACTIVE: readonly State[] = ["failed", "waiting", "running"];
@@ -680,7 +787,7 @@ export function buildTaskFlow(
     };
 }
 
-export const taskFlowSchema = {
+const taskFlowSchema = {
     task: z.number().int().min(1).max(MAX_TASK).optional().describe("One task number: the answer adds every stage of that task"),
     state: z.enum(STATES).optional().describe("Only tasks in this flow state"),
     stage: z.enum(STAGES).optional().describe("Only tasks whose deciding stage is this one"),
@@ -692,7 +799,6 @@ export const taskFlowSchema = {
     offset: z.number().int().min(0).max(100_000).default(0),
 };
 export const taskFlowInputSchema = z.object(taskFlowSchema).strict();
-export type TaskFlowQuery = z.input<typeof taskFlowInputSchema>;
 
 /** The Tasks API's lookup takes at most this many numbers a call (as `get_tasks` does). */
 const LOOKUP_BATCH = 100;

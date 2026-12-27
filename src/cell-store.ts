@@ -10,8 +10,6 @@
  */
 import { automationToken, clientValue, validateApiUrl, type FetchLike } from "./task-store.js";
 
-export type { FetchLike };
-
 export type CellRecord = { id: number; legacy_id: number | null; version: number; [key: string]: any };
 export type Filters = Record<string, string | number | boolean | Array<string | number | boolean> | null | undefined>;
 
@@ -35,7 +33,7 @@ export interface CellStore {
     stats(plural: string, groupBy: string, filters?: Filters): Promise<Record<string, number>>;
 }
 
-export class ApiCellStore implements CellStore {
+class ApiCellStore implements CellStore {
     private readonly baseUrl: string;
 
     constructor(
@@ -129,11 +127,11 @@ export class ApiCellStore implements CellStore {
     }
 }
 
-export function cellApiKey(cell: string): string {
+function cellApiKey(cell: string): string {
     return `EMPIRE_${cell.toUpperCase().replace(/-/g, "_")}_API`;
 }
 
-export function cellApiUrl(cell: string, env: NodeJS.ProcessEnv = process.env): string {
+function cellApiUrl(cell: string, env: NodeJS.ProcessEnv = process.env): string {
     const key = cellApiKey(cell);
     const value = clientValue(key, env);
     if (!value) throw new Error(`the ${cell} API is not configured: set ${key} (env or client.env)`);

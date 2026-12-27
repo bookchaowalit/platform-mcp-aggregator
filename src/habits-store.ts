@@ -9,7 +9,7 @@ import { automationToken, clientValue, validateApiUrl, type FetchLike } from "./
 
 export type { FetchLike };
 
-export interface Habit {
+interface Habit {
     id: number;
     slug?: string;
     name: string;
@@ -25,7 +25,7 @@ export interface Habit {
     [key: string]: any;
 }
 
-export interface HabitLog {
+interface HabitLog {
     id?: number;
     habit_id: number;
     log_date: string;
@@ -36,11 +36,11 @@ export interface HabitLog {
     [key: string]: any;
 }
 
-export interface HabitFilters { status?: string | string[]; category?: string; frequency?: string }
-export interface HabitLogFilters {
+interface HabitFilters { status?: string | string[]; category?: string; frequency?: string }
+interface HabitLogFilters {
     habit_id?: number; from?: string; to?: string; completed?: boolean; order?: "asc" | "desc";
 }
-export interface HabitLogFields { completed?: boolean; count?: number; duration_minutes?: number; notes?: string }
+interface HabitLogFields { completed?: boolean; count?: number; duration_minutes?: number; notes?: string }
 
 export class HabitsStoreError extends Error {
     constructor(readonly status: number, readonly reason: string) {
