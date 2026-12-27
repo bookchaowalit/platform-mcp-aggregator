@@ -157,7 +157,7 @@ Each task row:
 | `blocker`, `blocker_source` | the blocker as observed and the source it came from |
 | `actor` | who or what must act next |
 | `waiting_on_owner` | true when the owner must act next |
-| `waiting_on_owner_decision` | true when an open question on the decision desk waits for the owner; false when there is none to answer now (the task may still need the owner: read `blocker`); null when the desk could not be read |
+| `waiting_on_owner_decision` | true when an open question on the decision desk waits for the owner; false when there is none to answer now (the task may still need the owner: read `blocker`) and for a done or cancelled task; otherwise null when the desk could not be read |
 | `waiting_since` | when the wait began, only where a run states it (see the rules), else null |
 | `next_retry` | the earliest time the queue may try a failed task again (see the rules), else null |
 | `last_observed` | the latest time among the stages, null when none |
