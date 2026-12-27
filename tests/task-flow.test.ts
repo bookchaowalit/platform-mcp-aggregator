@@ -272,3 +272,28 @@ test("get_task_flow is a read-only tool that returns the same model", async () =
     assert.equal(refused.isError, true);
     await Promise.all([client.close(), server.close()]);
 });
+
+
+test("saved headless document: explicit result_saved skips PR stages without pretending they passed", async () => {
+    const saved = run({ task_number: 709, state: "complete", phase: "ended", outcome: "result_saved", pr: null,
+        ended: 1798165200, remote: { available: false, why: "no agent has started yet" },
+        state_note: "its result was checked and saved in the knowledge store" });
+    const { flow, stage } = await one(709, deps([saved], { listTasks: async () => [task(709, "done", ["agent:claude", "work:content"])] }));
+    assert.equal(flow.state, "complete");
+    assert.equal(stage("start").state, "complete");
+    for (const name of ["session", "pull_request", "ci", "review", "merge"]) {
+        assert.deepEqual([stage(name).state, stage(name).applicable], ["skipped", false], name);
+    }
+    assert.deepEqual(flow.milestones, { completed: 3, total: 3, unknown: 0 });
+    const noProof = await one(709, deps([{ ...saved, outcome: "unknown" }]));
+    assert.equal(noProof.stage("pull_request").state, "unknown");
+    const notDone = await one(709, deps([saved], { listTasks: async () => [task(709, "todo", ["agent:claude", "work:content"])] }));
+    assert.notEqual(notDone.flow.state, "complete");
+});
+
+test("without a readable decision desk, whether a question waits is not known", async () => {
+    const { flow } = await one(709, deps([run({ task_number: 709, state: "failed", phase: "ended", outcome: "cannot" })],
+        { listTasks: async () => [task(709, "blocked")] }));
+    assert.equal(flow.waiting_on_owner, true);
+    assert.equal(flow.waiting_on_owner_decision, null);
+});

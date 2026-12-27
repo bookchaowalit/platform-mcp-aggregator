@@ -67,6 +67,7 @@ job is doing; `phase` and `pr_now` are read where the state does not settle it.
 | `waiting_review` | complete (opened) | ended | open | `pr_now.ci` as above; passed = complete | `REVIEW_REQUIRED` = waiting; `CHANGES_REQUESTED` = failed; `APPROVED` = complete; empty or unknown = waiting with the hub's `state_note` | waiting at review |
 | `waiting_review` with `pr_now` CI passed and review APPROVED (open) | complete | ended | open | complete | complete | waiting at merge, with the hub's `state_note` and the link |
 | `complete` with a pull request | complete (opened) | ended | merged, complete only when `pr_now` says MERGED | unknown (a merged run's CI is not read) | `pr_now.review` | waiting at done when the task is not marked done |
+| `complete` with explicit `result_saved`, phase ended and no pull request | complete | ended when native session exists, otherwise skipped | skipped (not applicable) | skipped (not applicable) | skipped (not applicable) | by the task's own status |
 | `complete` without a pull request | complete when `met_already`, else unknown | ended | unknown | unknown | unknown | by the task's own status |
 | `failed`, its opened pull request now CLOSED | complete (opened) | ended | failed (owner) | unknown | unknown | failed at pull request |
 | `failed` otherwise | failed | failed | unknown | unknown | unknown | failed at session |
@@ -78,7 +79,7 @@ Rules shared by all rows:
 
 - A session exists only with a native link or id: any of `remote.session`, `remote.session_id`, `remote.url`. The
   shown identifier is `session_id`, else `session`. Without one, the session is unknown with the record's `remote.why`
-  as its blocker (queued jobs and headless runs).
+  as its blocker (queued jobs and headless runs), except an explicit completed `result_saved` document with no native session, for which session is skipped.
 - A pull request is open or merged only as the hub says. A MERGED pull request of a run the hub does not call
   `complete` is unknown, with the `state_note` as its blocker, and so is its merge.
 - CI is read only while the pull request is open. A merged pull request's old failed check is never the blocker.
@@ -142,7 +143,7 @@ All fields optional; unknown fields are refused.
 
 ## Answer
 
-`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`), `summary` (`tasks`, `by_state`, `waiting_on_owner` (at most 100 numbers) and `waiting_on_owner_total` (the full count): counted over every task, whatever the
+`schema`, `generated_at`, `sources` (per source: `available`, `observed_at`, `reason`), `summary` (`tasks`, `by_state`, `waiting_on_owner` (at most 100 numbers) and `waiting_on_owner_total` (the full count), `waiting_on_owner_decision` and `waiting_on_owner_decision_total` (the same for tasks with an open question; null when the decision desk could not be read): counted over every task, whatever the
 filters), `matched`, `offset`, `truncated` and `tasks`. The tasks are those tagged `agent:*` plus every task the run
 records have a run for.
 
@@ -156,6 +157,7 @@ Each task row:
 | `blocker`, `blocker_source` | the blocker as observed and the source it came from |
 | `actor` | who or what must act next |
 | `waiting_on_owner` | true when the owner must act next |
+| `waiting_on_owner_decision` | true when an open question on the decision desk waits for the owner; false when there is none to answer now (the task may still need the owner: read `blocker`); null when the desk could not be read |
 | `waiting_since` | when the wait began, only where a run states it (see the rules), else null |
 | `next_retry` | the earliest time the queue may try a failed task again (see the rules), else null |
 | `last_observed` | the latest time among the stages, null when none |
