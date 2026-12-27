@@ -8,7 +8,7 @@
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-export type ConfirmMode = "ask" | "require" | "off";
+type ConfirmMode = "ask" | "require" | "off";
 
 const SHOWN_LIMIT = 120;
 
@@ -35,7 +35,7 @@ export function confirmMode(env: NodeJS.ProcessEnv = process.env): ConfirmMode {
 }
 
 /** True when the client declared form elicitation (an empty elicitation object means form). */
-export function canAsk(server: McpServer): boolean {
+function canAsk(server: McpServer): boolean {
     const elicitation = server.server.getClientCapabilities()?.elicitation as
         | { form?: unknown; url?: unknown }
         | undefined;
@@ -43,7 +43,7 @@ export function canAsk(server: McpServer): boolean {
     return elicitation.form !== undefined || elicitation.url === undefined;
 }
 
-export type Decision = { ok: true } | { ok: false; reason: string };
+type Decision = { ok: true } | { ok: false; reason: string };
 
 export async function confirm(server: McpServer, message: string): Promise<Decision> {
     const mode = confirmMode();

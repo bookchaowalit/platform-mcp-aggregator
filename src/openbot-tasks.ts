@@ -18,13 +18,13 @@ import { z } from "zod";
 import { clean } from "./task-flow.js";
 import { MAX_TASK } from "./task-run.js";
 
-export const OPENBOT_TASKS_SCHEMA = "solo-empire.openbot-tasks.v1";
+const OPENBOT_TASKS_SCHEMA = "solo-empire.openbot-tasks.v1";
 /** The only OpenBot tools this server calls, as the bridge names them. */
 type ReadTool = "openbot.list_tasks" | "openbot.get_task_result" | "openbot.get_usage";
 
 /** OpenBot's own delivery states, `waiting_for_person`, and `unknown` for anything else. */
-export const OPENBOT_STATES = ["queued", "starting", "running", "waiting_for_person", "completed", "failed", "interrupted", "cancelled", "unknown"] as const;
-export type OpenBotState = (typeof OPENBOT_STATES)[number];
+const OPENBOT_STATES = ["queued", "starting", "running", "waiting_for_person", "completed", "failed", "interrupted", "cancelled", "unknown"] as const;
+type OpenBotState = (typeof OPENBOT_STATES)[number];
 const ACTIVE: readonly OpenBotState[] = ["queued", "starting", "running", "waiting_for_person"];
 
 const RECEIPT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

@@ -17,11 +17,11 @@ import { isAbsolute } from "path";
 import { z } from "zod";
 
 // Phase 1 of the hub runner: a task is started by number on the Mac only (WSL stays the scheduled job's backup).
-export const TASK_HOSTS = ["auto", "mac"] as const;
-export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TASK_HOSTS = ["auto", "mac"] as const;
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const MAX_TASK = 999_999_999;
 
-export const runTaskNowSchema = {
+const runTaskNowSchema = {
     task: z.number().int().min(1).max(MAX_TASK).describe("The task number (the task must be todo and tagged agent:claude)"),
     host: z.enum(TASK_HOSTS).default("auto").describe("Where to run it: auto or mac (only the Mac starts a task by number)"),
     dry_run: z.boolean().default(false).describe("true: only say whether it would start"),
@@ -33,19 +33,18 @@ export const runTaskNowSchema = {
 /** Strict: an unknown field (dryRun for dry_run) is refused, never dropped, so a misspelt dry run cannot start a task. */
 export const runTaskNowInputSchema = z.object(runTaskNowSchema).strict();
 const inputSchema = runTaskNowInputSchema;
-export type RunTaskNowInput = z.input<typeof inputSchema>;
 
 /** What the hub runner may answer; anything else is not passed on. */
-export const OUTCOMES = [
+const OUTCOMES = [
     "eligible", "started", "opened", "failed", "already_running", "already_completed", "waiting_prerequisites",
     "waiting_pr", "quota_exhausted", "host_unavailable", "runner_paused", "invalid_task", "invalid_request", "blocked",
     "unknown_request",
 ] as const;
 /** Outcomes that mean a real run exists: never a truthful answer to a dry run. */
 const REAL_RUN: readonly string[] = ["started", "opened", "failed"];
-export type Outcome = (typeof OUTCOMES)[number] | "unavailable";
+type Outcome = (typeof OUTCOMES)[number] | "unavailable";
 
-export type RunTaskNowResult = {
+type RunTaskNowResult = {
     task: number;
     outcome: Outcome;
     blocker: string;
@@ -66,7 +65,7 @@ export type RunTaskDeps = {
     exec?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
 };
 
-export const RUN_TIMEOUT_MS = 240_000;
+const RUN_TIMEOUT_MS = 240_000;
 
 function execFile(file: string, args: string[], timeoutMs: number): Promise<string> {
     return new Promise((done, fail) => {

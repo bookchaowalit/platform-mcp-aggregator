@@ -26,7 +26,7 @@ import type { TaskRecord } from "./task-store.js";
 
 export const TASK_FLOW_SCHEMA = "solo-empire.task-flow.v1";
 export const RUN_RECORDS_SCHEMA = "solo-empire.agent-run.v1";
-export const FACTS_SCHEMA = "solo-empire.task-flow-facts.v1";
+const FACTS_SCHEMA = "solo-empire.task-flow-facts.v1";
 
 // No `ready` state: only the targeted runner's dry run could say a task may start now, and that answer is not read here.
 export const STATES = ["not_started", "running", "waiting", "failed", "skipped", "complete", "unknown"] as const;
@@ -64,7 +64,7 @@ export type Stage = {
     waiting_since: string | null;
     evidence: Evidence[];
 };
-export type TaskFlow = {
+type TaskFlow = {
     task: number;
     title: string;
     task_status: string | null;
@@ -132,7 +132,7 @@ const taskNumbers = (value: unknown): number[] => (Array.isArray(value) ? value.
  */
 export type Decision = { question: string; state: "open" | "answered"; since: string | null };
 export type Facts = { decisions: Map<number, Decision>; page: string; retries: Map<number, string> };
-export type Observations = {
+type Observations = {
     facts?: Facts;
     sources: Record<SourceName, SourceStatus>; tasks: Map<number, Record<string, unknown>>;
     covered?: Map<number, Partial<Record<SourceName, SourceStatus>>>;
@@ -164,7 +164,7 @@ function execFile(file: string, args: string[], timeoutMs: number): Promise<stri
 }
 
 /** The run records' window and the most records read (the hub keeps them 30 days; the reader asks for 7). */
-export const RUN_RECORDS_WINDOW_DAYS = 7;
+const RUN_RECORDS_WINDOW_DAYS = 7;
 const MAX_RUNS = 500;
 /** The hub's own PR lookup takes up to 30 s plus one 12 s call; the reader waits as long. */
 const RUN_RECORDS_TIMEOUT_MS = 60_000;
@@ -172,7 +172,7 @@ const RUN_RECORDS_TIMEOUT_MS = 60_000;
 const OPENED = new Set(["pr_opened", "fix_pushed", "pr_described"]);
 
 /** The task a run record is for: its `task_number`, else a fix run's branch `agents/task-t<number>`; null when neither names one. */
-export function runTaskNumber(run: Record<string, unknown>): number | null {
+function runTaskNumber(run: Record<string, unknown>): number | null {
     const direct = run.task_number;
     if (Number.isInteger(direct) && (direct as number) >= 1 && (direct as number) <= MAX_TASK) return direct as number;
     const m = typeof run.branch === "string" ? /^agents\/task-t([1-9]\d*)$/.exec(run.branch) : null;
@@ -192,7 +192,7 @@ const REVIEW_TEXT: Record<string, string> = {
 };
 
 /** One run record's observations and the time it was written (the run unit of its task). */
-export type RunUnit = { obs: Record<string, unknown>; at: string };
+type RunUnit = { obs: Record<string, unknown>; at: string };
 
 /**
  * What one run record says about its task, as observation records. A record says only what its own fields say:
@@ -364,7 +364,7 @@ function reviewObservation(v: RunView): Record<string, unknown> {
 }
 
 /** The run records of the hub: the newest run of each task as its run unit; undefined when the schema is not the run record's. */
-export function parseRunRecords(got: unknown, at: string): Map<number, RunUnit> | undefined {
+function parseRunRecords(got: unknown, at: string): Map<number, RunUnit> | undefined {
     const doc = rec(got);
     if (!doc || doc.schema !== RUN_RECORDS_SCHEMA) return undefined;
     const createdOf = (r: Record<string, unknown>) => (typeof r.created === "number" && Number.isFinite(r.created) ? r.created : 0);
@@ -466,7 +466,7 @@ const coverAll = (run: Record<string, unknown>, at: string): Partial<Record<Sour
         ? { available: true, observed_at: time(rec(run[k])?.observed_at) ?? at, reason: "" }
         : { available: false, observed_at: null, reason: "the newest run of this task does not say this" }]));
 /** The run ids a task's chosen run carries (its loop run, its fix run and its session): any of them correlates the task. */
-export function runIdsOf(o: Record<string, unknown>): string[] {
+function runIdsOf(o: Record<string, unknown>): string[] {
     return [rec(o.loop_run)?.run_id, rec(o.fix)?.run_id, rec(o.session)?.run_id].filter((x): x is string => typeof x === "string" && x !== "");
 }
 
@@ -475,7 +475,7 @@ export function runIdsOf(o: Record<string, unknown>): string[] {
  * record (the run unit). A run record makes its sources readable for its task only (`covered`); a task without a run
  * unit has its run sources read as a whole when the run records were read.
  */
-export async function readObservations(deps: FlowDeps = {}): Promise<Observations> {
+async function readObservations(deps: FlowDeps = {}): Promise<Observations> {
     const at = (deps.now ?? (() => new Date()))().toISOString();
     const [runs, known] = await Promise.all([readRunRecords(deps, at), readFacts(deps)]);
     const status: SourceStatus = runs?.status ?? {
@@ -787,7 +787,7 @@ export function buildTaskFlow(
     };
 }
 
-export const taskFlowSchema = {
+const taskFlowSchema = {
     task: z.number().int().min(1).max(MAX_TASK).optional().describe("One task number: the answer adds every stage of that task"),
     state: z.enum(STATES).optional().describe("Only tasks in this flow state"),
     stage: z.enum(STAGES).optional().describe("Only tasks whose deciding stage is this one"),
@@ -799,7 +799,6 @@ export const taskFlowSchema = {
     offset: z.number().int().min(0).max(100_000).default(0),
 };
 export const taskFlowInputSchema = z.object(taskFlowSchema).strict();
-export type TaskFlowQuery = z.input<typeof taskFlowInputSchema>;
 
 /** The Tasks API's lookup takes at most this many numbers a call (as `get_tasks` does). */
 const LOOKUP_BATCH = 100;

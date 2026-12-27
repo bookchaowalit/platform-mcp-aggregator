@@ -19,9 +19,9 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { opsRoot } from "./roots.js";
 
-export const AUTOMATION_ID = "dashboard-api";
+const AUTOMATION_ID = "dashboard-api";
 /** May read tasks and nothing else. */
-export const READER_ID = "claude-task-reader";
+const READER_ID = "claude-task-reader";
 /** Where its installed token file may go; bootstrap_machine.py in the hub tries the token at the same address. */
 const READER_API_URL = "https://gateway.bookchaowalit.com/v1/empire-platform";
 
@@ -167,7 +167,7 @@ export interface RoleSuggestionFilters {
 }
 
 /** One requested number from the Tasks API's lookup; another workspace's number is not_found too. */
-export interface TaskLookupItem {
+interface TaskLookupItem {
     number: number;
     outcome: "found" | "not_found";
     uuid: string | null;
@@ -288,7 +288,6 @@ const LEGACY_TASK_COLUMNS = [
     "actual_minutes", "started_at", "recurrence_rule", "is_recurring_instance", "recurrence_occurrence",
     "parent_recurring_id", "archived_at", "archive_reason", "parent_task_id", "calendar_event_id", "progress_percent",
 ] as const;
-export const LEGACY_TASK_FIELDS: readonly string[] = LEGACY_TASK_COLUMNS;
 
 /**
  * The legacy task row shape (every column of the retired table) for callers that must keep their
@@ -341,11 +340,6 @@ export function compareValues(a: unknown, b: unknown): number {
     return (a as any) < (b as any) ? -1 : (a as any) > (b as any) ? 1 : 0;
 }
 
-/** UTC calendar date (SQLite `date('now')`), optionally shifted by whole days. */
-export function utcDate(offsetDays = 0, now: Date = new Date()): string {
-    return new Date(now.getTime() + offsetDays * 86_400_000).toISOString().slice(0, 10);
-}
-
 // ─── Serialization ────────────────────────────────────────────
 
 /** Promise-chain mutex. Stores are created per request, so the lock is keyed by the shared resource. */
@@ -375,7 +369,7 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
     json(): Promise<any>;
 }>;
 
-export class TaskStoreError extends Error {
+class TaskStoreError extends Error {
     constructor(readonly status: number, readonly reason: string) {
         super(`${status}: ${reason}`);
         this.name = "TaskStoreError";
@@ -644,10 +638,10 @@ const CLIENT_KEYS = ["SOLO_EMPIRE_TASKS_BACKEND", "EMPIRE_TASKS_API", "EMPIRE_HA
     "EMPIRE_PROJECTS_API", "EMPIRE_ROLES_SKILLS_API", "EMPIRE_OPERATING_API", "EMPIRE_INTAKE_API", "EMPIRE_AUTOMATION_API",
     "EMPIRE_CRM_LEDGER_API"];
 
-export const SQLITE_RETIRED =
+const SQLITE_RETIRED =
     "the SQLite task backend was retired on 2026-10-09; tasks live in the Tasks API";
 
-export interface ClientSettings {
+interface ClientSettings {
     backend: "api";
     apiUrl: string;
     backendSource: "env" | "file";
@@ -655,7 +649,7 @@ export interface ClientSettings {
     path: string;
 }
 
-export function clientConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+function clientConfigPath(env: NodeJS.ProcessEnv = process.env): string {
     const override = (env.EMPIRE_CLIENT_CONFIG || "").trim();
     return override ? resolve(override) : resolve(homedir(), ".config", "empire-platform", "client.env");
 }
@@ -752,7 +746,7 @@ export function openTaskStore(
 }
 
 /** True when openTaskStore found no token for the automation (a broken token file is a different error). */
-export function isMissingTokenError(error: unknown): boolean {
+function isMissingTokenError(error: unknown): boolean {
     return error instanceof Error && error.message.startsWith("no token for automation");
 }
 
