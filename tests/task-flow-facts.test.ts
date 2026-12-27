@@ -43,8 +43,10 @@ test("an open question on the decision desk waits for the owner and decides a bl
     assert.deepEqual([row.stage, row.state, row.actor, row.waiting_on_owner, row.waiting_since, row.blocker],
         ["owner_decision", "waiting", "the owner", true, iso(T0 + 10), "waits for the owner's decision: Publish it?"]);
     assert.deepEqual(stage("owner_decision").evidence, [{ label: "decision page", ref: "https://owner.example/decisions" }]);
+    assert.equal(row.waiting_on_owner_decision, true);
     assert.deepEqual(sources.decisions, { available: true, observed_at: iso(T0 + 100), reason: "" });
     assert.deepEqual((await getTaskFlow({}, d)).summary.waiting_on_owner, [5]);
+    assert.deepEqual((await getTaskFlow({}, d)).summary.waiting_on_owner_decision, [5]);
     // A task without a question: read, and nothing to decide.
     const other = (await one(6, d)).stage("owner_decision");
     assert.deepEqual([other.state, other.applicable, other.blocker], ["not_started", false, ""]);
@@ -173,4 +175,16 @@ test("prerequisites: every one counts, a list that is only a part says so, and a
     assert.match((await blocker(6)).blocker, /^waiting on 50 tasks of those listed \(the Tasks API lists only a part of the prerequisites\): /);
     assert.equal((await blocker(7)).state, "unknown");
     assert.equal((await blocker(8)).blocker, "waiting on #900 (in_progress, archived)");
+});
+
+test("a blocked task without an open question waits on the owner, but there is no question to answer", async () => {
+    const cannot = run({ outcome: "cannot", detail: "the agent could not reach the repo", state_note: "the agent could not reach the repo" });
+    const d = deps([task(5, "blocked")], [cannot]);
+    const { row } = await one(5, d);
+    assert.deepEqual([row.stage, row.waiting_on_owner, row.waiting_on_owner_decision], ["session", true, false]);
+    const { summary } = await getTaskFlow({}, d);
+    assert.deepEqual([summary.waiting_on_owner, summary.waiting_on_owner_decision, summary.waiting_on_owner_decision_total], [[5], [], 0]);
+    // The desk could not be read: not known, never "none".
+    const unread = (await getTaskFlow({}, deps([task(5, "blocked")], [cannot], null))).summary;
+    assert.deepEqual([unread.waiting_on_owner_decision, unread.waiting_on_owner_decision_total], [null, null]);
 });

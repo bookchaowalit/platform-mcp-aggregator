@@ -76,6 +76,8 @@ export type TaskFlow = {
     actor: string;
     /** true when the owner must act next (see `Stage.owner_action`). */
     waiting_on_owner: boolean;
+    /** true when an open question on the decision desk waits for the owner; null when the desk could not be read. False says only that there is no question to answer now. */
+    waiting_on_owner_decision: boolean | null;
     last_observed: string | null;
     /** The earliest time the queue may try the task again (in the past: at its next look); null when it will not, or it is not known. */
     next_retry: string | null;
@@ -231,6 +233,10 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
     const stoppedAt = stale ? secTime(run.last_activity) : null;
     const native = !!(remote.session || remote.session_id || link(remote.url));
     const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
+    // A checked document result is an explicit non-PR outcome, not an inference from a missing PR.
+    const documentSaved = run.kind !== "fix" && phase === "ended" && state === "complete"
+        && run.outcome === "result_saved" && (run.pr === null || run.pr === "" || run.pr === undefined);
+    if (documentSaved) obs.document_saved = { observed_at: observed };
     // The hub calls a run failed when its pull request was closed without merging. The run itself did its work: the failure
     // belongs to the pull request.
     const closed = state === "failed" && opened && pn?.state === "CLOSED";
@@ -245,7 +251,7 @@ export function runObservations(run: Record<string, unknown>, at: string): Recor
             : working ? "already_running"
             // It opened its pull request, whether or not GitHub said how that stands now.
             : waiting || closed || (state === "unknown" && opened) ? "opened"
-            : state === "complete" ? (url ? "opened" : run.outcome === "met_already" ? "met_already" : "unknown")
+            : state === "complete" ? (url ? "opened" : run.outcome === "met_already" || documentSaved ? "met_already" : "unknown")
             : state === "failed" ? "failed" : "unknown";
         obs.loop_run = { run_id: run.run_id, over_at: overAt, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
     }
@@ -451,6 +457,9 @@ export function buildStages(
     };
     const seen = (r: Record<string, unknown>, name: StageName) => time(r.observed_at) ?? sources[STAGE_SOURCE[name]].observed_at;
     const out: Stage[] = [];
+    const savedDocument = rec(o.document_saved);
+    const notApplicable = (name: StageName, reason: string) => stage(name, { state: "skipped", applicable: false,
+        blocker: reason, last_observed: time(savedDocument?.observed_at) });
 
     const pre = rec(o.prerequisites);
     if (!pre) out.push(absent("prerequisites"));
@@ -490,7 +499,9 @@ export function buildStages(
     }
 
     const session = rec(o.session);
-    if (!session) out.push(absent("session"));
+    if (savedDocument && session?.state === "unknown" && !session.session_id && !session.url) {
+        out.push(notApplicable("session", "the document was checked and saved without a native session"));
+    } else if (!session) out.push(absent("session"));
     else {
         const s = typeof session.state === "string" ? session.state : "";
         const last = time(session.last_activity);
@@ -510,7 +521,7 @@ export function buildStages(
     const pr = rec(o.pr);
     const prLink: Array<[string, unknown]> = pr ? [["pull request", pr.url]] : [];
     const prState = pr && typeof pr.state === "string" ? pr.state : "";
-    if (!pr) out.push(absent("pull_request"));
+    if (!pr) out.push(savedDocument ? notApplicable("pull_request", "a checked document result does not require a pull request") : absent("pull_request"));
     else {
         out.push(stage("pull_request",
             prState === "open" || prState === "merged" ? { state: "complete", last_observed: seen(pr, "pull_request"), evidence: prLink }
@@ -519,7 +530,7 @@ export function buildStages(
     }
 
     const ci = rec(o.ci);
-    if (!ci) out.push(absent("ci"));
+    if (!ci) out.push(savedDocument ? notApplicable("ci", "a checked document result does not require a pull request") : absent("ci"));
     else {
         const failing = Array.isArray(ci.failing) ? ci.failing.map((c) => clean(c, 80)).filter(Boolean).slice(0, 10) : [];
         const reason = clean(ci.reason);
@@ -533,7 +544,7 @@ export function buildStages(
     }
 
     const review = rec(o.review);
-    if (!review) out.push(absent("review"));
+    if (!review) out.push(savedDocument ? notApplicable("review", "a checked document result does not require a pull request") : absent("review"));
     else {
         const reason = clean(review.reason);
         const common = { last_observed: seen(review, "review"), evidence: [["review", review.url]] as Array<[string, unknown]> };
@@ -570,7 +581,7 @@ export function buildStages(
     // An open pull request waits for merge only when its review is approved and its CI passed, or it has no checks at all
     // (the CI stage then stays unknown: it is not claimed to have passed).
     const approvedAndPassed = (out.find((s) => s.stage === "ci")?.state === "complete" || ci?.state === "none") && out.find((s) => s.stage === "review")?.state === "complete";
-    if (!pr) out.push(absent("merge"));
+    if (!pr) out.push(savedDocument ? notApplicable("merge", "a checked document result does not require a pull request") : absent("merge"));
     else {
         out.push(stage("merge",
             prState === "merged" ? { state: "complete", last_observed: seen(pr, "merge"), evidence: prLink }
@@ -656,6 +667,7 @@ export function buildTaskFlow(
         state: done.state === "complete" ? "complete" : current?.state ?? "unknown",
         stage: current?.stage ?? null, blocker: current?.blocker ?? "", blocker_source: current?.blocker ? current.source : null,
         actor: current?.actor ?? "", waiting_on_owner: current?.owner_action ?? false,
+        waiting_on_owner_decision: over ? false : sources.decisions.available ? decision?.state === "open" : null,
         last_observed: observed[observed.length - 1] ?? null,
         waiting_since: current?.waiting_since ?? null, next_retry: (retried && facts?.retries.get(number)) || null,
         // Counted, never estimated: stages that are complete out of the stages that apply; unknown ones are named apart.
@@ -786,6 +798,9 @@ export async function getTaskFlow(raw: unknown, deps: FlowDeps = {}) {
             // The list is capped at 100; the total says how many tasks wait on the owner in all.
             waiting_on_owner: all.filter((f) => f.waiting_on_owner).map((f) => f.task).slice(0, 100),
             waiting_on_owner_total: all.filter((f) => f.waiting_on_owner).length,
+            // Of the tasks above, those with a question the owner can answer now; null when the decision desk could not be read.
+            waiting_on_owner_decision: sources.decisions.available ? all.filter((f) => f.waiting_on_owner_decision).map((f) => f.task).slice(0, 100) : null,
+            waiting_on_owner_decision_total: sources.decisions.available ? all.filter((f) => f.waiting_on_owner_decision).length : null,
         },
         matched: found.length,
         offset: query.offset,

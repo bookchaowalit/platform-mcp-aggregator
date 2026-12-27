@@ -17,7 +17,9 @@ export function registerTaskFlowTools({ server }: { server: McpServer }, deps: F
             + "number: also every stage (prerequisites, start, session, pull_request, ci, review, fix, owner_decision, merge, "
             + "done) with its state (not_started, running, waiting, failed, skipped, complete, unknown), exact blocker "
             + "and its source, who must act, waiting_since, last_observed and evidence; next_retry is the earliest "
-            + "time the queue may try a failed task again, null when it will not or that is not known. milestones counts "
+            + "time the queue may try a failed task again, null when it will not or that is not known. waiting_on_owner_decision is "
+            + "true only for a task with an open question the owner can answer now; the other tasks waiting on the owner have none "
+            + "yet, so read their blocker for the reason. milestones counts "
             + "completed stages of those that apply. unknown means the data was not available (see sources): report it as "
             + "unknown, never as progress. A loop run that exited cleanly is not a finished task; only state complete is.",
         inputSchema: taskFlowInputSchema,
