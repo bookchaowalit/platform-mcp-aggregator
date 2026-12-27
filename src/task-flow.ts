@@ -202,97 +202,165 @@ export type RunUnit = { obs: Record<string, unknown>; at: string };
  * wait the hub's state names. Anything not said stays unknown.
  */
 export function runObservations(run: Record<string, unknown>, at: string): Record<string, unknown> {
-    const state = typeof run.state === "string" ? run.state : "unknown";
-    const phase = typeof run.phase === "string" ? run.phase : "";
-    const reason = clean(run.state_note) || clean(run.detail);
-    const observed = secTime(run.updated) ?? at;
-    const remote = rec(run.remote) ?? {};
-    const pn = rec(run.pr_now);
-    // PR, CI and review are observed when GitHub was asked (pr_now.checked); run.updated is only for the run's own stages.
-    const checked = secTime(pn?.checked) ?? at;
-    const url = link(run.pr);
-    const waiting = state === "waiting_ci" || state === "waiting_review";
-    // Since when the pull request stands so, as the hub saw it change: the run's end is only when the job let go of it.
-    const stands = rec(run.pr_stands);
-    const standsSince = (stage: string) => (stands?.stage === stage ? secTime(stands.since) : null);
-    // A job working now is queued, starting or working, whatever its phase (checking and pushing included). A stale job is
-    // not working: it stopped reporting, and never gives a running stage.
-    const working = state === "queued" || state === "starting" || state === "working";
-    const stale = state === "stale";
-    // The run's end is when it pushed: the wait for CI began then, unless the hub saw it begin again later (`pr_stands`).
-    const endedAt = secTime(run.ended);
-    // When the job was over, or last heard from: what it left behind is not newer than this.
-    const overAt = endedAt ?? (stale ? secTime(run.last_activity) : null);
+    const v = viewOfRun(run, at);
     const obs: Record<string, unknown> = {};
-    // A job that stopped reporting after its session ended (phase checking or ended) is not a stalled session: the session
-    // is ended, and the start waits on the agent loop with the time of its last report.
-    const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
-    const stoppedWhileChecking = stale && agentDone;
-    // A stale job's wait names what it stopped doing, and when it was last heard from.
-    const stopText = agentDone ? "the job stopped reporting while checking" : "the job stopped reporting";
-    const stoppedAt = stale ? secTime(run.last_activity) : null;
-    const native = !!(remote.session || remote.session_id || link(remote.url));
-    const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
-    // A checked document result is an explicit non-PR outcome, not an inference from a missing PR.
-    const documentSaved = run.kind !== "fix" && phase === "ended" && state === "complete"
-        && run.outcome === "result_saved" && (run.pr === null || run.pr === "" || run.pr === undefined);
-    if (documentSaved) obs.document_saved = { observed_at: observed };
-    // The hub calls a run failed when its pull request was closed without merging. The run itself did its work: the failure
-    // belongs to the pull request.
-    const closed = state === "failed" && opened && pn?.state === "CLOSED";
-    if (run.kind === "fix") {
-        const fixState = working ? "running" : stale ? "stopped" : waiting || closed || state === "complete" ? "done" : state === "failed" ? "failed" : "unknown";
-        // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
-        const cannot = run.outcome === "cannot";
-        obs.fix = { run_id: run.run_id, over_at: overAt, cannot, state: fixState, reason: stale ? reason || stopText : reason, since: stoppedAt, observed_at: observed };
-    } else {
-        // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
-        const outcome = stale ? (native && !agentDone ? "started" : "stopped")
-            : working ? "already_running"
-            // It opened its pull request, whether or not GitHub said how that stands now.
-            : waiting || closed || (state === "unknown" && opened) ? "opened"
-            : state === "complete" ? (url ? "opened" : run.outcome === "met_already" || documentSaved ? "met_already" : "unknown")
-            : state === "failed" ? "failed" : "unknown";
-        obs.loop_run = { run_id: run.run_id, over_at: overAt, outcome, reason: stale ? reason || stopText : reason, observed_at: observed, since: stoppedAt };
-    }
-    if (native) {
-        // An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a running
-        // session. A run that ended is over whatever the hub could read about its pull request.
-        // The agent's own turn ended well (`agent_done`): what failed is the job after it (its checks, its push), which the start says.
-        const sessionState = closed || (state === "failed" && run.agent_done === true) ? "ended" : state === "failed" ? "failed" : stoppedWhileChecking ? "ended" : state === "stale" ? "stalled" : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
-            : agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
-        obs.session = {
-            session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionState, last_activity: secTime(run.last_activity),
-            reason, observed_at: observed, run_id: run.run_id, over_at: overAt,
-        };
-    } else {
-        // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
-        obs.session = { state: "unknown", reason: clean(remote.why) || "the run has no agent session to read", observed_at: observed, run_id: run.run_id };
-    }
-    if (url) {
-        // A merge counts only when the hub says the run is complete (its commit is seen in the merged pull request).
-        const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
-            : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
-            : waiting ? "open" : state === "complete" ? "merged" : "unknown";
-        obs.pr = { url, state: prState, reason, since: prState === "open" ? standsSince("review") : null, observed_at: checked };
+    if (v.documentSaved) obs.document_saved = { observed_at: v.observed };
+    if (run.kind === "fix") obs.fix = fixObservation(v);
+    else obs.loop_run = loopRunObservation(v);
+    obs.session = sessionObservation(v);
+    if (v.url) {
+        const pr = prObservation(v);
+        obs.pr = pr;
         // CI is read only while the pull request is open: a merged one's old failed check is not the flow's blocker.
-        if (prState === "open" && (pn || state === "waiting_ci")) {
-            const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
-                // An empty or unknown answer from GitHub never erases the wait the hub's state names.
-                : state === "waiting_ci" ? "pending" : pn?.ci === "none" ? "none" : "unknown";
-            const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
-            obs.ci = { state: ci, failing, reason: ci === "pending" ? reason : "", url, since: ci === "pending" ? standsSince("ci") ?? endedAt : ci === "failed" ? standsSince("checks_failed") : null, observed_at: checked };
-        }
-        const decision = pn && typeof pn.review === "string" ? pn.review : "";
-        const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
-        // Once GitHub says merged, a review that was asked for or not passed before it no longer decides anything, also when
-        // the hub cannot confirm that this run's commit is in the merge.
-        const review = pn?.state === "MERGED" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
-            : decision === "REVIEW_REQUIRED" ? "pending" : state === "waiting_review" ? "pending" : "unknown";
-        obs.review = { state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? reason : "", url,
-            since: review === "pending" ? standsSince("review") : null, observed_at: checked };
+        if (pr.state === "open" && (v.pn || v.state === "waiting_ci")) obs.ci = ciObservation(v);
+        obs.review = reviewObservation(v);
     }
     return obs;
+}
+
+/** What one run record says, worked out once; each rule below reads only the parts it needs. */
+type RunView = {
+    run: Record<string, unknown>;
+    state: string;
+    phase: string;
+    reason: string;
+    observed: string;
+    remote: Record<string, unknown>;
+    pn: Record<string, unknown> | undefined;
+    /** PR, CI and review are observed when GitHub was asked (pr_now.checked); run.updated is only for the run's own stages. */
+    checked: string;
+    url: string;
+    waiting: boolean;
+    /** Since when the pull request stands so, as the hub saw it change: the run's end is only when the job let go of it. */
+    standsSince: (stage: string) => string | null;
+    /** A job working now is queued, starting or working, whatever its phase (checking and pushing included). */
+    working: boolean;
+    /** A stale job is not working: it stopped reporting, and never gives a running stage. */
+    stale: boolean;
+    /** The run's end is when it pushed: the wait for CI began then, unless the hub saw it begin again later (`pr_stands`). */
+    endedAt: string | null;
+    /** When the job was over, or last heard from: what it left behind is not newer than this. */
+    overAt: string | null;
+    /** The session ended (phase checking or ended): a job that stopped reporting after that is not a stalled session. */
+    agentDone: boolean;
+    stoppedWhileChecking: boolean;
+    /** A stale job's wait names what it stopped doing, and when it was last heard from. */
+    stopText: string;
+    stoppedAt: string | null;
+    native: boolean;
+    opened: boolean;
+    /** A checked document result is an explicit non-PR outcome, not an inference from a missing PR. */
+    documentSaved: boolean;
+    /** The hub calls a run failed when its pull request was closed without merging: the failure belongs to the pull request. */
+    closed: boolean;
+};
+
+function viewOfRun(run: Record<string, unknown>, at: string): RunView {
+    const state = typeof run.state === "string" ? run.state : "unknown";
+    const phase = typeof run.phase === "string" ? run.phase : "";
+    const remote = rec(run.remote) ?? {};
+    const pn = rec(run.pr_now);
+    const url = link(run.pr);
+    const stands = rec(run.pr_stands);
+    const stale = state === "stale";
+    const endedAt = secTime(run.ended);
+    const agentDone = phase === "checking" || phase === "ended" || secTime(run.ended) !== null;
+    const opened = phase === "ended" && url !== "" && OPENED.has(String(run.outcome));
+    return {
+        run, state, phase, remote, pn, url, stale, endedAt, agentDone, opened,
+        reason: clean(run.state_note) || clean(run.detail),
+        observed: secTime(run.updated) ?? at,
+        checked: secTime(pn?.checked) ?? at,
+        waiting: state === "waiting_ci" || state === "waiting_review",
+        standsSince: (name) => (stands?.stage === name ? secTime(stands.since) : null),
+        working: state === "queued" || state === "starting" || state === "working",
+        overAt: endedAt ?? (stale ? secTime(run.last_activity) : null),
+        stoppedWhileChecking: stale && agentDone,
+        stopText: agentDone ? "the job stopped reporting while checking" : "the job stopped reporting",
+        stoppedAt: stale ? secTime(run.last_activity) : null,
+        native: !!(remote.session || remote.session_id || link(remote.url)),
+        documentSaved: run.kind !== "fix" && phase === "ended" && state === "complete"
+            && run.outcome === "result_saved" && (run.pr === null || run.pr === "" || run.pr === undefined),
+        closed: state === "failed" && opened && pn?.state === "CLOSED",
+    };
+}
+
+function fixObservation(v: RunView): Record<string, unknown> {
+    const fixState = v.working ? "running" : v.stale ? "stopped" : v.waiting || v.closed || v.state === "complete" ? "done" : v.state === "failed" ? "failed" : "unknown";
+    // The hub records "cannot" when it puts the pull request on hold for the owner; any other failed fix is tried again.
+    const cannot = v.run.outcome === "cannot";
+    return { run_id: v.run.run_id, over_at: v.overAt, cannot, state: fixState, reason: v.stale ? v.reason || v.stopText : v.reason, since: v.stoppedAt, observed_at: v.observed };
+}
+
+function loopRunObservation(v: RunView): Record<string, unknown> {
+    const { state, url, run } = v;
+    // A stale job whose own session is still open did start: the stalled session is the wait. Any other stale job waits itself.
+    const outcome = v.stale ? (v.native && !v.agentDone ? "started" : "stopped")
+        : v.working ? "already_running"
+        // It opened its pull request, whether or not GitHub said how that stands now.
+        : v.waiting || v.closed || (state === "unknown" && v.opened) ? "opened"
+        : state === "complete" ? (url ? "opened" : run.outcome === "met_already" || v.documentSaved ? "met_already" : "unknown")
+        : state === "failed" ? "failed" : "unknown";
+    return { run_id: run.run_id, over_at: v.overAt, outcome, reason: v.stale ? v.reason || v.stopText : v.reason, observed_at: v.observed, since: v.stoppedAt };
+}
+
+/**
+ * The session's state. An unknown state means the hub cannot tell whether the job is alive: its last phase is then no proof of a
+ * running session. A run that ended is over whatever the hub could read about its pull request. The agent's own turn ended well
+ * (`agent_done`): what failed is the job after it (its checks, its push), which the start says.
+ */
+function sessionStateOf(v: RunView): string {
+    const { state, phase } = v;
+    return v.closed || (state === "failed" && v.run.agent_done === true) ? "ended" : state === "failed" ? "failed" : v.stoppedWhileChecking ? "ended" : state === "stale" ? "stalled"
+        : state === "unknown" ? (phase === "ended" ? "ended" : "unknown")
+        : v.agentDone ? "ended" : phase === "starting" || phase === "working" ? "running" : "unknown";
+}
+
+function sessionObservation(v: RunView): Record<string, unknown> {
+    if (v.native) {
+        const { remote } = v;
+        return {
+            session_id: id(remote.session_id) ?? id(remote.session), url: remote.url, state: sessionStateOf(v), last_activity: secTime(v.run.last_activity),
+            reason: v.reason, observed_at: v.observed, run_id: v.run.run_id, over_at: v.overAt,
+        };
+    }
+    // Queued jobs and headless or print-mode runs have no session to read: the record's own words say why.
+    return { state: "unknown", reason: clean(v.remote.why) || "the run has no agent session to read", observed_at: v.observed, run_id: v.run.run_id };
+}
+
+function prObservation(v: RunView): { url: string; state: string } & Record<string, unknown> {
+    const { pn, state } = v;
+    // A merge counts only when the hub says the run is complete (its commit is seen in the merged pull request).
+    const prState = pn?.state === "MERGED" && state !== "complete" ? "unknown"
+        : pn?.state === "OPEN" ? "open" : pn?.state === "MERGED" ? "merged" : pn?.state === "CLOSED" ? "closed"
+        : v.waiting ? "open" : state === "complete" ? "merged" : "unknown";
+    return { url: v.url, state: prState, reason: v.reason, since: prState === "open" ? v.standsSince("review") : null, observed_at: v.checked };
+}
+
+function ciObservation(v: RunView): Record<string, unknown> {
+    const { pn } = v;
+    const ci = pn?.ci === "failing" ? "failed" : pn?.ci === "running" ? "pending" : pn?.ci === "passed" ? "passed"
+        // An empty or unknown answer from GitHub never erases the wait the hub's state names.
+        : v.state === "waiting_ci" ? "pending" : pn?.ci === "none" ? "none" : "unknown";
+    const failing = pn && Array.isArray(pn.failing) ? pn.failing : [];
+    return {
+        state: ci, failing, reason: ci === "pending" ? v.reason : "", url: v.url,
+        since: ci === "pending" ? v.standsSince("ci") ?? v.endedAt : ci === "failed" ? v.standsSince("checks_failed") : null, observed_at: v.checked,
+    };
+}
+
+function reviewObservation(v: RunView): Record<string, unknown> {
+    const { pn } = v;
+    const decision = pn && typeof pn.review === "string" ? pn.review : "";
+    const fromGitHub = decision === "CHANGES_REQUESTED" || decision === "APPROVED" || decision === "REVIEW_REQUIRED";
+    // Once GitHub says merged, a review that was asked for or not passed before it no longer decides anything, also when
+    // the hub cannot confirm that this run's commit is in the merge.
+    const review = pn?.state === "MERGED" && decision !== "APPROVED" ? "unknown" : decision === "CHANGES_REQUESTED" ? "findings" : decision === "APPROVED" ? "passed"
+        : decision === "REVIEW_REQUIRED" ? "pending" : v.state === "waiting_review" ? "pending" : "unknown";
+    return {
+        state: review, reason: fromGitHub ? REVIEW_TEXT[review] : review === "pending" ? v.reason : "", url: v.url,
+        since: review === "pending" ? v.standsSince("review") : null, observed_at: v.checked,
+    };
 }
 
 /** The run records of the hub: the newest run of each task as its run unit; undefined when the schema is not the run record's. */
