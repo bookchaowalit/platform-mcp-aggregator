@@ -21,7 +21,7 @@ import { opsRoot } from "./roots.js";
 
 const AUTOMATION_ID = "dashboard-api";
 /** May read tasks and nothing else. */
-const READER_ID = "claude-task-reader";
+export const READER_ID ="claude-task-reader";
 /** Where its installed token file may go; bootstrap_machine.py in the hub tries the token at the same address. */
 const READER_API_URL = "https://gateway.bookchaowalit.com/v1/empire-platform";
 
@@ -600,11 +600,15 @@ export class ApiTaskStore implements TaskStore {
 
 const REPO_ROOT = opsRoot();
 
-/** Token files are looked up in <ops-toolkit>/.runtime/automation-tokens, then ~/.config/empire-platform/tokens. */
+export function automationTokenKey(name: string): string {
+    return "EMPIRE_AUTOMATION_TOKEN_" + name.toUpperCase().replace(/-/g, "_");
+}
+
+/** Token files are looked up in<ops-toolkit>/.runtime/automation-tokens, then ~/.config/empire-platform/tokens. */
 export function automationToken(
     name: string, env: NodeJS.ProcessEnv = process.env, root: string = REPO_ROOT, home: string = homedir(),
 ): string {
-    const key = "EMPIRE_AUTOMATION_TOKEN_" + name.toUpperCase().replace(/-/g, "_");
+    const key = automationTokenKey(name);
     if (env[key]?.trim()) return env[key] as string;
     const first = resolve(root, ".runtime", "automation-tokens", `${name}.jwt`);
     for (const path of [first, resolve(home, ".config", "empire-platform", "tokens", `${name}.jwt`)]) {
@@ -634,7 +638,7 @@ export function validateApiUrl(url: string, name: string = "EMPIRE_TASKS_API"): 
 
 // ─── Client config file ───────────────────────────────────────
 
-const CLIENT_KEYS = ["SOLO_EMPIRE_TASKS_BACKEND", "EMPIRE_TASKS_API", "EMPIRE_HABITS_API", "EMPIRE_GOALS_API",
+export const CLIENT_KEYS =["SOLO_EMPIRE_TASKS_BACKEND", "EMPIRE_TASKS_API", "EMPIRE_HABITS_API", "EMPIRE_GOALS_API",
     "EMPIRE_PROJECTS_API", "EMPIRE_ROLES_SKILLS_API", "EMPIRE_OPERATING_API", "EMPIRE_INTAKE_API", "EMPIRE_AUTOMATION_API",
     "EMPIRE_CRM_LEDGER_API"];
 
@@ -746,7 +750,7 @@ export function openTaskStore(
 }
 
 /** True when openTaskStore found no token for the automation (a broken token file is a different error). */
-function isMissingTokenError(error: unknown): boolean {
+export function isMissingTokenError(error: unknown): boolean {
     return error instanceof Error && error.message.startsWith("no token for automation");
 }
 

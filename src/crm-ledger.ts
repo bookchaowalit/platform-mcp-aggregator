@@ -14,8 +14,8 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { clientValue, validateApiUrl, type FetchLike } from "./task-store.js";
 
-const LEDGER_URL_KEY = "EMPIRE_CRM_LEDGER_API";
-const LEDGER_TOKEN_KEY = "EMPIRE_CRM_LEDGER_TOKEN";
+export const LEDGER_URL_KEY = "EMPIRE_CRM_LEDGER_API";
+export const LEDGER_TOKEN_KEY = "EMPIRE_CRM_LEDGER_TOKEN";
 
 export class LedgerError extends Error {
     constructor(readonly status: number, readonly reason: string) {
@@ -125,6 +125,11 @@ export function ledgerToken(env: NodeJS.ProcessEnv = process.env, home: string =
     }
     if (mode & 0o077) throw new Error(`${path} must be readable by its owner only (chmod 600)`);
     return readFileSync(path, "utf8").trim();
+}
+
+/** True when ledgerToken found no token (a refused token file is a different error). */
+export function isMissingLedgerTokenError(error: unknown): boolean {
+    return error instanceof Error && error.message.startsWith("no CRM ledger token");
 }
 
 export function openCrmLedger(env: NodeJS.ProcessEnv = process.env, opts: { fetch?: FetchLike; home?: string } = {}): CrmLedger {

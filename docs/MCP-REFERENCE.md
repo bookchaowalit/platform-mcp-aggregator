@@ -32,6 +32,9 @@ updated: 2026-10-13
 `tools/list`. การเชื่อม MCP ของ session เดิมและ hosted MCP ไม่ได้อัปเดตโดยอัตโนมัติ;
 repository นี้ยังไม่มี hosted deployment target ที่กำหนดไว้.
 
+`system_health` ตอบ `connections` ด้วย แม้สคริปต์ health ล้มเหลว: แต่ละบริการมี `configured` และชื่อ (ไม่บอกค่า) ของการตั้งค่าที่ขาด (`missing`) หรือมีแต่ใช้ไม่ได้ (`unusable`).
+ดูจากการตั้งค่าในเครื่องเท่านั้น ไม่เรียก network จึงไม่ยืนยันว่าบริการตอบ; `tasks` นับ token แบบอ่านอย่างเดียวด้วย.
+
 ตรวจแบบ offline: `EMPIRE_CLIENT_CONFIG=/nonexistent task check`.
 
 **Last updated:** 2026-06-29  

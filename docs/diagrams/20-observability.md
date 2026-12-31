@@ -13,7 +13,7 @@ Instrumentation จริงใน repo มีน้อยมากโดยต�
 | Sentry / PostHog | **not applicable by decision** | `PRODUCT.md` |
 | Uptime / heartbeat | **not applicable** (no hosted process) | — |
 | CI status | yes (GitHub Actions) | `.github/workflows/ci.yml` |
-| `system_health` / `check_data_freshness` tools | expose other systems' health, not this server's | `src/tools/cron.ts`, `src/tools/data-freshness.ts` |
+| `system_health` / `check_data_freshness` tools | expose other systems' health; of this server only `connections`, the services it is configured for | `src/tools/cron.ts`, `src/connections.ts`, `src/tools/data-freshness.ts` |
 
 ```mermaid
 flowchart LR

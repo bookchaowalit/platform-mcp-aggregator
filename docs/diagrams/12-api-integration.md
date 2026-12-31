@@ -15,7 +15,7 @@ Transport: JSON-RPC over stdio (`StdioServerTransport`). 40 tools:
 | `tools/decisions.ts` | `list_decisions`, `get_decision`, `list_decision_events`, `approve_decision`, `reject_decision`, `defer_decision`, `complete_decision`, `list_decision_reviews`, `sync_decision_reviews`, `review_decision` | `cli/decision-cli.py`, `workflows/decision_review.py` |
 | `tools/analytics.ts` | `revenue_analytics`, `habit_analytics`, `goal_velocity` | `utils/*.py` |
 | `tools/data-freshness.ts` | `check_data_freshness` | `utils/data_freshness.py` |
-| `tools/cron.ts` | `system_health` | `utils/system_health.py` |
+| `tools/cron.ts` | `system_health` | `utils/system_health.py`; `connections` from `src/connections.ts` (settings only, no network call) |
 | `tools/browser-bookmarks.ts` | `manage_brave_bookmark_proposals` | data-lake `infra/scripts/sync/brave_bookmark_workflow.py` |
 | `tools/free-images.ts` | `list_free_images`, `fetch_free_images` | `utils/free_image_assets.py` |
 | `tools/seo-report.ts` | `seo_report_status`, `seo_monthly_report` | `cli/seo-cli.py` |
