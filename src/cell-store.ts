@@ -127,7 +127,7 @@ class ApiCellStore implements CellStore {
     }
 }
 
-function cellApiKey(cell: string): string {
+export function cellApiKey(cell: string): string {
     return `EMPIRE_${cell.toUpperCase().replace(/-/g, "_")}_API`;
 }
 
